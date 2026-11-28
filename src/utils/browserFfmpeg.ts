@@ -1,5 +1,5 @@
 import { FFmpeg } from '@ffmpeg/ffmpeg';
-import type { ExportFormat, ExportQuality } from '../types/studio';
+import type { ExportQuality, TranscodeFormat } from '../types/studio';
 
 let ffmpegInstance: FFmpeg | null = null;
 let ffmpegLoadingPromise: Promise<FFmpeg> | null = null;
@@ -31,7 +31,7 @@ async function getBrowserFfmpeg(onStatus?: (msg: string) => void): Promise<FFmpe
   }
 }
 
-const MIME_BY_FORMAT: Record<ExportFormat, string> = {
+const MIME_BY_FORMAT: Record<TranscodeFormat, string> = {
   mp4: 'video/mp4',
   mov: 'video/quicktime',
   mkv: 'video/x-matroska',
@@ -43,7 +43,7 @@ const MIME_BY_FORMAT: Record<ExportFormat, string> = {
 function buildBrowserArgs(
   inputName: string,
   outputName: string,
-  format: ExportFormat,
+  format: TranscodeFormat,
   quality: ExportQuality
 ): string[] {
   const crf = quality === 'high' ? '20' : quality === 'medium' ? '25' : '30';
@@ -52,12 +52,14 @@ function buildBrowserArgs(
     case 'mp4':
     case 'mov':
       return [
-        '-fflags',
-        '+genpts',
         '-i',
         inputName,
         '-vf',
         'scale=trunc(iw/2)*2:trunc(ih/2)*2',
+        '-vsync',
+        'cfr',
+        '-r',
+        '30',
         '-c:v',
         'libx264',
         '-preset',
@@ -76,12 +78,14 @@ function buildBrowserArgs(
       ];
     case 'mkv':
       return [
-        '-fflags',
-        '+genpts',
         '-i',
         inputName,
         '-vf',
         'scale=trunc(iw/2)*2:trunc(ih/2)*2',
+        '-vsync',
+        'cfr',
+        '-r',
+        '30',
         '-c:v',
         'libx264',
         '-preset',
@@ -98,12 +102,14 @@ function buildBrowserArgs(
       ];
     case 'webm':
       return [
-        '-fflags',
-        '+genpts',
         '-i',
         inputName,
         '-vf',
         'scale=trunc(iw/2)*2:trunc(ih/2)*2',
+        '-vsync',
+        'cfr',
+        '-r',
+        '30',
         '-c:v',
         'libvpx',
         '-crf',
@@ -118,12 +124,14 @@ function buildBrowserArgs(
       ];
     case 'avi':
       return [
-        '-fflags',
-        '+genpts',
         '-i',
         inputName,
         '-vf',
         'scale=trunc(iw/2)*2:trunc(ih/2)*2',
+        '-vsync',
+        'cfr',
+        '-r',
+        '30',
         '-c:v',
         'mpeg4',
         '-q:v',
@@ -152,7 +160,7 @@ function buildBrowserArgs(
 
 export async function convertVideoInBrowser(
   sourceBlob: Blob,
-  format: ExportFormat,
+  format: TranscodeFormat,
   quality: ExportQuality,
   onStatus?: (msg: string) => void
 ): Promise<Blob> {

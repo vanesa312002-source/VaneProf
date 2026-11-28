@@ -2,7 +2,9 @@ import React, { useRef } from 'react';
 import {
   AppWindow,
   Camera,
+  CheckCircle2,
   Circle,
+  Clock,
   Crop,
   Download,
   ExternalLink,
@@ -29,7 +31,13 @@ import type {
   MediaDeviceOption,
   RecordingClip,
 } from '../types/studio';
-import { EXPORT_FORMATS, formatBytes, formatTimecode } from '../utils/formatters';
+import {
+  estimateConversionTimeText,
+  EXPORT_FORMATS,
+  formatBytes,
+  formatTimecode,
+  getNativeExtensionFromMime,
+} from '../utils/formatters';
 import { PolygonVertexEditor } from './PolygonVertexEditor';
 
 export type InspectorTab = 'sources' | 'mask' | 'export';
@@ -1027,88 +1035,168 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
                 </div>
 
                 {/* Format Selection */}
-                <div className="space-y-2 pt-3 border-t border-white/[0.08]">
-                  <span className="text-xs font-semibold text-slate-200 block">
-                    Formato de exportación
-                  </span>
-                  <div className="grid grid-cols-2 gap-2">
-                    {EXPORT_FORMATS.map((fmt) => {
-                      const active = exportFormat === fmt.id;
-                      return (
+                {(() => {
+                  const nativeExt = getNativeExtensionFromMime(selectedClip.mimeType);
+                  const isStaticHost =
+                    typeof window !== 'undefined' &&
+                    window.location.hostname.endsWith('.github.io');
+                  const estimatedWait =
+                    exportFormat !== 'native'
+                      ? estimateConversionTimeText(
+                          selectedClip,
+                          exportFormat,
+                          exportQuality,
+                          isStaticHost
+                        )
+                      : null;
+
+                  return (
+                    <>
+                      <div className="space-y-2.5 pt-3 border-t border-white/[0.08]">
+                        <span className="text-xs font-semibold text-slate-200 block">
+                          Formato de descarga
+                        </span>
+
+                        {/* Default: Native recorded format (0s wait) */}
                         <button
-                          key={fmt.id}
                           type="button"
-                          onClick={() => onChangeExportFormat(fmt.id)}
-                          className={`text-left p-2.5 rounded-lg border transition-colors ${
-                            active
-                              ? 'bg-blue-600/15 border-blue-500/50 text-white'
+                          onClick={() => onChangeExportFormat('native')}
+                          className={`w-full text-left p-3 rounded-lg border transition-colors ${
+                            exportFormat === 'native'
+                              ? 'bg-emerald-500/12 border-emerald-500/50 text-white'
                               : 'bg-white/[0.03] border-white/[0.08] text-slate-300 hover:bg-white/[0.06]'
                           }`}
                         >
-                          <div className="flex items-center justify-between">
-                            <span className="text-xs font-semibold">{fmt.label}</span>
-                            <span className="text-[10px] font-mono text-slate-400">
-                              {fmt.codecLabel}
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="inline-flex items-center gap-1.5 text-xs font-semibold">
+                              <CheckCircle2
+                                className={`w-3.5 h-3.5 shrink-0 ${
+                                  exportFormat === 'native'
+                                    ? 'text-emerald-400'
+                                    : 'text-slate-400'
+                                }`}
+                              />
+                              <span>Original grabado (.{nativeExt})</span>
+                            </span>
+                            <span className="text-[11px] font-mono text-emerald-300">
+                              Instantáneo
                             </span>
                           </div>
+                          <p className="text-[11px] text-slate-400 mt-1">
+                            Entrega el archivo exacto con el que grabó tu navegador, sin recodificación ni esperas.
+                          </p>
                         </button>
-                      );
-                    })}
-                  </div>
-                  <p className="text-[11px] text-slate-400 leading-relaxed">
-                    {EXPORT_FORMATS.find((f) => f.id === exportFormat)?.description}
-                  </p>
-                </div>
 
-                {/* Quality */}
-                <div className="space-y-1.5">
-                  <span className="text-xs text-slate-300 block">Calidad de salida</span>
-                  <div className="grid grid-cols-3 gap-1 p-1 bg-[#0B0D11] rounded-lg">
-                    {(
-                      [
-                        { id: 'high', label: 'Alta' },
-                        { id: 'medium', label: 'Media' },
-                        { id: 'compact', label: 'Compacta' },
-                      ] as const
-                    ).map((q) => (
+                        {/* Optional format conversion */}
+                        <div className="pt-1 space-y-2">
+                          <span className="text-[11px] text-slate-400 block">
+                            O convertir a otro formato (requiere procesamiento):
+                          </span>
+                          <div className="grid grid-cols-2 gap-2">
+                            {EXPORT_FORMATS.map((fmt) => {
+                              const active = exportFormat === fmt.id;
+                              return (
+                                <button
+                                  key={fmt.id}
+                                  type="button"
+                                  onClick={() => onChangeExportFormat(fmt.id)}
+                                  className={`text-left p-2.5 rounded-lg border transition-colors ${
+                                    active
+                                      ? 'bg-blue-600/15 border-blue-500/50 text-white'
+                                      : 'bg-white/[0.03] border-white/[0.08] text-slate-300 hover:bg-white/[0.06]'
+                                  }`}
+                                >
+                                  <div className="flex items-center justify-between">
+                                    <span className="text-xs font-semibold">{fmt.label}</span>
+                                    <span className="text-[10px] font-mono text-slate-400">
+                                      {fmt.codecLabel}
+                                    </span>
+                                  </div>
+                                </button>
+                              );
+                            })}
+                          </div>
+                        </div>
+
+                        {exportFormat !== 'native' && (
+                          <p className="text-[11px] text-slate-400 leading-relaxed">
+                            {EXPORT_FORMATS.find((f) => f.id === exportFormat)?.description}
+                          </p>
+                        )}
+                      </div>
+
+                      {/* Quality & Conversion Time Warning (only when converting) */}
+                      {exportFormat !== 'native' && (
+                        <>
+                          <div className="space-y-1.5">
+                            <span className="text-xs text-slate-300 block">Calidad de conversión</span>
+                            <div className="grid grid-cols-3 gap-1 p-1 bg-[#0B0D11] rounded-lg">
+                              {(
+                                [
+                                  { id: 'high', label: 'Alta' },
+                                  { id: 'medium', label: 'Media' },
+                                  { id: 'compact', label: 'Compacta' },
+                                ] as const
+                              ).map((q) => (
+                                <button
+                                  key={q.id}
+                                  type="button"
+                                  onClick={() => onChangeExportQuality(q.id)}
+                                  className={`py-1.5 text-xs font-medium rounded-md transition-colors ${
+                                    exportQuality === q.id
+                                      ? 'bg-[#1D222D] text-white'
+                                      : 'text-slate-400 hover:text-slate-200'
+                                  }`}
+                                >
+                                  {q.label}
+                                </button>
+                              ))}
+                            </div>
+                          </div>
+
+                          <div className="p-3 rounded-lg bg-amber-950/35 border border-amber-500/30 space-y-1">
+                            <div className="flex items-center gap-2 text-xs font-semibold text-amber-200">
+                              <Clock className="w-3.5 h-3.5 text-amber-400 shrink-0" />
+                              <span>Tiempo estimado: {estimatedWait}</span>
+                            </div>
+                            <p className="text-[11px] text-amber-100/80 leading-relaxed">
+                              Convertir a {exportFormat.toUpperCase()} requiere recodificar fotograma por fotograma según la duración y resolución del video
+                              {isStaticHost ? ' (procesamiento local en navegador; la primera vez descarga el motor ~31 MB).' : '.'}
+                            </p>
+                          </div>
+                        </>
+                      )}
+
+                      {exportError && (
+                        <p className="text-xs text-rose-400 leading-relaxed">{exportError}</p>
+                      )}
+
                       <button
-                        key={q.id}
                         type="button"
-                        onClick={() => onChangeExportQuality(q.id)}
-                        className={`py-1.5 text-xs font-medium rounded-md transition-colors ${
-                          exportQuality === q.id
-                            ? 'bg-[#1D222D] text-white'
-                            : 'text-slate-400 hover:text-slate-200'
-                        }`}
+                        disabled={isExporting}
+                        onClick={() => onExportClip(selectedClip)}
+                        className="w-full inline-flex items-center justify-center gap-2 px-4 py-2.5 text-xs font-semibold text-white bg-blue-600 hover:bg-blue-500 disabled:bg-slate-800 disabled:text-slate-400 rounded-lg transition-colors whitespace-nowrap"
                       >
-                        {q.label}
+                        {isExporting ? (
+                          <>
+                            <Loader2 className="w-4 h-4 animate-spin" />
+                            <span>{exportStatusText || 'Convirtiendo video...'}</span>
+                          </>
+                        ) : exportFormat === 'native' ? (
+                          <>
+                            <Download className="w-4 h-4" />
+                            <span>Descargar original (.{nativeExt})</span>
+                          </>
+                        ) : (
+                          <>
+                            <Download className="w-4 h-4" />
+                            <span>Convertir y descargar (.{exportFormat})</span>
+                          </>
+                        )}
                       </button>
-                    ))}
-                  </div>
-                </div>
-
-                {exportError && (
-                  <p className="text-xs text-rose-400 leading-relaxed">{exportError}</p>
-                )}
-
-                <button
-                  type="button"
-                  disabled={isExporting}
-                  onClick={() => onExportClip(selectedClip)}
-                  className="w-full inline-flex items-center justify-center gap-2 px-4 py-2.5 text-xs font-semibold text-white bg-blue-600 hover:bg-blue-500 disabled:bg-slate-800 disabled:text-slate-400 rounded-lg transition-colors whitespace-nowrap"
-                >
-                  {isExporting ? (
-                    <>
-                      <Loader2 className="w-4 h-4 animate-spin" />
-                      <span>{exportStatusText || 'Convirtiendo video...'}</span>
                     </>
-                  ) : (
-                    <>
-                      <Download className="w-4 h-4" />
-                      <span>Exportar como {exportFormat.toUpperCase()}</span>
-                    </>
-                  )}
-                </button>
+                  );
+                })()}
               </div>
             )}
           </>

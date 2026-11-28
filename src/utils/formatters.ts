@@ -1,4 +1,4 @@
-import type { ExportFormat } from '../types/studio';
+import type { ExportQuality, RecordingClip, TranscodeFormat } from '../types/studio';
 
 export function formatTimecode(ms: number): string {
   const totalSec = Math.max(0, Math.floor(ms / 1000));
@@ -17,8 +17,15 @@ export function formatBytes(bytes: number): string {
   return `${(mb / 1024).toFixed(2)} GB`;
 }
 
+export function getNativeExtensionFromMime(mimeType: string): 'webm' | 'mp4' {
+  if (mimeType.toLowerCase().includes('mp4')) {
+    return 'mp4';
+  }
+  return 'webm';
+}
+
 export interface ExportFormatInfo {
-  id: ExportFormat;
+  id: TranscodeFormat;
   label: string;
   codecLabel: string;
   description: string;
@@ -30,12 +37,6 @@ export const EXPORT_FORMATS: ExportFormatInfo[] = [
     label: 'MP4',
     codecLabel: 'H.264 / AAC',
     description: 'Compatibilidad universal para web, redes y editores',
-  },
-  {
-    id: 'webm',
-    label: 'WebM',
-    codecLabel: 'VP9 / Opus',
-    description: 'Nativo de navegador, ligero y de descarga instantánea',
   },
   {
     id: 'mov',
@@ -50,6 +51,12 @@ export const EXPORT_FORMATS: ExportFormatInfo[] = [
     description: 'Contenedor flexible de alta fidelidad',
   },
   {
+    id: 'webm',
+    label: 'WebM (VP9)',
+    codecLabel: 'VP9 / Opus',
+    description: 'Re-codificado en VP9 para menor peso en la web',
+  },
+  {
     id: 'avi',
     label: 'AVI',
     codecLabel: 'MPEG-4 / MP3',
@@ -62,6 +69,44 @@ export const EXPORT_FORMATS: ExportFormatInfo[] = [
     description: 'Clips cortos optimizados para documentación y chat',
   },
 ];
+
+function formatDurationRange(minSec: number, maxSec: number): string {
+  const formatOne = (s: number) => {
+    const rounded = Math.max(1, Math.round(s));
+    if (rounded < 60) return `${rounded} s`;
+    const m = Math.floor(rounded / 60);
+    const rem = rounded % 60;
+    return rem > 0 ? `${m} min ${rem} s` : `${m} min`;
+  };
+  return `~${formatOne(minSec)} – ${formatOne(maxSec)}`;
+}
+
+export function estimateConversionTimeText(
+  clip: RecordingClip,
+  targetFormat: TranscodeFormat,
+  quality: ExportQuality,
+  isStaticBrowserHost: boolean
+): string {
+  const durationSec = Math.max(2, clip.durationMs / 1000);
+  const pixelFactor = Math.max(0.45, (clip.width * clip.height) / (1920 * 1080));
+  const qualityFactor = quality === 'high' ? 1.2 : quality === 'medium' ? 1.0 : 0.8;
+
+  let formatSpeedFactor = 1.0;
+  if (targetFormat === 'webm') formatSpeedFactor = 1.6;
+  else if (targetFormat === 'gif') formatSpeedFactor = 1.3;
+  else if (targetFormat === 'avi') formatSpeedFactor = 0.85;
+
+  // Browser WebAssembly FFmpeg is single-threaded (~3x-5x slower than native server CPU)
+  const baseMultiplier = isStaticBrowserHost ? 2.8 : 0.45;
+  const overheadSec = isStaticBrowserHost ? 4 : 1.5;
+
+  const estimatedMid =
+    overheadSec + durationSec * baseMultiplier * pixelFactor * qualityFactor * formatSpeedFactor;
+  const minSec = Math.max(2, estimatedMid * 0.7);
+  const maxSec = Math.max(minSec + 3, estimatedMid * 1.45);
+
+  return formatDurationRange(minSec, maxSec);
+}
 
 export function triggerBlobDownload(blob: Blob, filename: string): void {
   const url = URL.createObjectURL(blob);

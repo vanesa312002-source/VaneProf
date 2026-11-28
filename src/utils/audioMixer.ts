@@ -57,6 +57,17 @@ export class StudioAudioMixer {
     return this.dest!.stream;
   }
 
+  public async resumeAsync(): Promise<void> {
+    this.ensureInitialized();
+    if (this.ctx && this.ctx.state === 'suspended') {
+      try {
+        await this.ctx.resume();
+      } catch {
+        // ignore resume error
+      }
+    }
+  }
+
   public setMicStream(stream: MediaStream | null): void {
     this.ensureInitialized();
     if (this.micSource) {

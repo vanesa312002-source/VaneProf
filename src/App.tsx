@@ -18,7 +18,7 @@ import type {
 import { StudioAudioMixer } from './utils/audioMixer';
 import { convertVideoInBrowser } from './utils/browserFfmpeg';
 import { createFrameTicker } from './utils/compositorWorker';
-import { triggerBlobDownload } from './utils/formatters';
+import { getNativeExtensionFromMime, triggerBlobDownload } from './utils/formatters';
 import {
   CUSTOM_POLYGON_PRESETS,
   getCameraBoxDimensions,
@@ -128,7 +128,7 @@ export default function App() {
   // Clips & Export state
   const [clips, setClips] = useState<RecordingClip[]>([]);
   const [selectedClipId, setSelectedClipId] = useState<string | null>(null);
-  const [exportFormat, setExportFormat] = useState<ExportFormat>('mp4');
+  const [exportFormat, setExportFormat] = useState<ExportFormat>('native');
   const [exportQuality, setExportQuality] = useState<ExportQuality>('high');
   const [isExporting, setIsExporting] = useState(false);
   const [exportingClipId, setExportingClipId] = useState<string | null>(null);
@@ -150,6 +150,7 @@ export default function App() {
   const audioMixerRef = useRef<StudioAudioMixer | null>(null);
   const mediaRecorderRef = useRef<MediaRecorder | null>(null);
   const recordedChunksRef = useRef<Blob[]>([]);
+  const drawFrameRef = useRef<(() => void) | null>(null);
 
   // Timing refs for pause-safe elapsed timer
   const accumulatedMsRef = useRef(0);
@@ -938,6 +939,8 @@ export default function App() {
       }
     };
 
+    drawFrameRef.current = drawFrame;
+
     if (recordingState === 'recording' || recordingState === 'paused') {
       // Background-safe Web Worker loop so recording never stalls if user switches windows
       const stopWorker = createFrameTicker(fps, drawFrame);
@@ -966,12 +969,15 @@ export default function App() {
     (captureMode === 'camera-only' && hasCameraStream) ||
     (captureMode !== 'camera-only' && (hasScreenStream || hasCameraStream));
 
-  const beginActualRecording = useCallback(() => {
+  const beginActualRecording = useCallback(async () => {
     const canvas = canvasRef.current;
     if (!canvas) return;
 
-    setIsEditingCrop(false);
     setBannerError(null);
+    await audioMixerRef.current?.resumeAsync();
+
+    // Draw a fresh frame before captureStream so frame 0 is immediately populated
+    drawFrameRef.current?.();
 
     const canvasStream = canvas.captureStream(fps);
     const audioStream = audioMixerRef.current?.getOutputStream();
@@ -1031,23 +1037,33 @@ export default function App() {
         return [newClip, ...prev];
       });
       setSelectedClipId(id);
+      setExportFormat('native');
       setInspectorTab('export');
       setRecordingState('idle');
     };
 
     mediaRecorderRef.current = recorder;
-    recorder.start(500);
+    recorder.start(1000);
     setRecordingState('recording');
   }, [captureBitrate, fps]);
 
   const handleStartRecording = useCallback(() => {
     if (!canStartRecording || recordingState !== 'idle') return;
+
+    // Ensure AudioContext resumes inside direct user gesture and close crop mode before capture starts
+    void audioMixerRef.current?.resumeAsync();
+    if (isEditingCropRef.current) {
+      setIsEditingCrop(false);
+    }
+
     if (micEnabled && !micStreamRef.current) {
       void startMicCapture(selectedMicId || undefined);
     }
 
     if (!useCountdown) {
-      beginActualRecording();
+      window.requestAnimationFrame(() => {
+        void beginActualRecording();
+      });
       return;
     }
 
@@ -1061,7 +1077,7 @@ export default function App() {
           window.clearInterval(countdownTimerRef.current);
           countdownTimerRef.current = null;
         }
-        beginActualRecording();
+        void beginActualRecording();
       } else {
         setCountdownSeconds(remaining);
       }
@@ -1141,7 +1157,7 @@ export default function App() {
     return () => window.removeEventListener('keydown', onKeyDown);
   });
 
-  // Export Clip (instant WebM, server ffmpeg when available, or client-side WebAssembly FFmpeg on GitHub Pages)
+  // Export Clip (instant native recording format by default, or optional transcoding with server/browser FFmpeg)
   const exportClipWithFormat = async (clip: RecordingClip, format: ExportFormat) => {
     setExportError(null);
     setIsExporting(true);
@@ -1155,9 +1171,10 @@ export default function App() {
         .replace(/^-+|-+$/g, '') || 'grabacion';
 
     try {
-      if (format === 'webm' && clip.mimeType.includes('webm') && exportQuality === 'high') {
-        setExportStatusText('Preparando descarga WebM...');
-        triggerBlobDownload(clip.blob, `${safeFileBase}.webm`);
+      if (format === 'native') {
+        const nativeExt = getNativeExtensionFromMime(clip.mimeType);
+        setExportStatusText(`Preparando descarga (${nativeExt.toUpperCase()})...`);
+        triggerBlobDownload(clip.blob, `${safeFileBase}.${nativeExt}`);
         return;
       }
 

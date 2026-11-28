@@ -284,12 +284,12 @@ async function startServer() {
         return;
       }
 
+      const cfrArgs = rawFormat === 'gif' ? [] : ['-vsync', 'cfr', '-r', '30'];
       const args = [
         '-y',
-        '-fflags',
-        '+genpts',
         '-i',
         inputPath,
+        ...cfrArgs,
         ...spec.buildArgs(quality),
         outputPath,
       ];

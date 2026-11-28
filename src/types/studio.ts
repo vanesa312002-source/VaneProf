@@ -38,7 +38,8 @@ export interface CropRect {
 
 export type RecordingState = 'idle' | 'countdown' | 'recording' | 'paused';
 
-export type ExportFormat = 'mp4' | 'webm' | 'mov' | 'mkv' | 'avi' | 'gif';
+export type TranscodeFormat = 'mp4' | 'webm' | 'mov' | 'mkv' | 'avi' | 'gif';
+export type ExportFormat = 'native' | TranscodeFormat;
 export type ExportQuality = 'high' | 'medium' | 'compact';
 
 export interface RecordingClip {
