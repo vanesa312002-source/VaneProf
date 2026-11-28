@@ -1,0 +1,6 @@
+{
+  "name": "Captura Studio",
+  "description": "Estudio profesional de grabación de pantalla, ventana o área personalizada con cámara superpuesta con máscaras configurables, mezcla de audio del sistema y micrófono, y exportación multiformato.",
+  "requestFramePermissions": ["camera", "microphone", "display-capture"],
+  "majorCapabilities": []
+}
