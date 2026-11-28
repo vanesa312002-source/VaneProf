@@ -16,6 +16,7 @@ import type {
   RecordingState,
 } from './types/studio';
 import { StudioAudioMixer } from './utils/audioMixer';
+import { convertVideoInBrowser } from './utils/browserFfmpeg';
 import { createFrameTicker } from './utils/compositorWorker';
 import { triggerBlobDownload } from './utils/formatters';
 import {
@@ -1140,7 +1141,7 @@ export default function App() {
     return () => window.removeEventListener('keydown', onKeyDown);
   });
 
-  // Export Clip (instant WebM or server-side ffmpeg conversion for MP4/MOV/MKV/AVI/GIF)
+  // Export Clip (instant WebM, server ffmpeg when available, or client-side WebAssembly FFmpeg on GitHub Pages)
   const exportClipWithFormat = async (clip: RecordingClip, format: ExportFormat) => {
     setExportError(null);
     setIsExporting(true);
@@ -1160,33 +1161,64 @@ export default function App() {
         return;
       }
 
-      setExportStatusText(`Convirtiendo a ${format.toUpperCase()}...`);
-      const params = new URLSearchParams({
-        format,
-        quality: exportQuality,
-        name: safeFileBase,
-      });
+      const canTryServer =
+        typeof window !== 'undefined' && !window.location.hostname.endsWith('.github.io');
 
-      const response = await fetch(`/api/convert?${params.toString()}`, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/octet-stream',
-        },
-        body: clip.blob,
-      });
+      if (canTryServer) {
+        setExportStatusText(`Convirtiendo a ${format.toUpperCase()}...`);
+        const params = new URLSearchParams({
+          format,
+          quality: exportQuality,
+          name: safeFileBase,
+        });
 
-      if (!response.ok) {
-        let errMessage = 'No se pudo completar la conversión del video.';
         try {
-          const json = (await response.json()) as { error?: string };
-          if (json.error) errMessage = json.error;
-        } catch {
-          // ignore
+          const response = await fetch(`/api/convert?${params.toString()}`, {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/octet-stream',
+            },
+            body: clip.blob,
+          });
+
+          const contentType = response.headers.get('content-type') || '';
+          const isMediaResponse =
+            response.ok &&
+            (contentType.startsWith('video/') ||
+              contentType.startsWith('image/gif') ||
+              contentType.includes('octet-stream'));
+
+          if (isMediaResponse) {
+            const convertedBlob = await response.blob();
+            triggerBlobDownload(convertedBlob, `${safeFileBase}.${format}`);
+            return;
+          }
+
+          if (response.status !== 404 && response.status !== 405 && !response.ok) {
+            let errMessage = 'No se pudo completar la conversión del video.';
+            try {
+              const json = (await response.json()) as { error?: string };
+              if (json.error) errMessage = json.error;
+            } catch {
+              // ignore
+            }
+            throw new Error(errMessage);
+          }
+        } catch (serverErr) {
+          // Fall through to browser WebAssembly FFmpeg if endpoint is unreachable
+          if (serverErr instanceof Error && serverErr.message !== 'Failed to fetch') {
+            throw serverErr;
+          }
         }
-        throw new Error(errMessage);
       }
 
-      const convertedBlob = await response.blob();
+      // Client-side WebAssembly FFmpeg conversion (static hosting / GitHub Pages)
+      const convertedBlob = await convertVideoInBrowser(
+        clip.blob,
+        format,
+        exportQuality,
+        (status) => setExportStatusText(status)
+      );
       triggerBlobDownload(convertedBlob, `${safeFileBase}.${format}`);
     } catch (err) {
       setExportError(

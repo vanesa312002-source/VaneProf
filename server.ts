@@ -331,6 +331,11 @@ async function startServer() {
     }
   });
 
+  const ffmpegCoreDir = path.resolve(__dirname, 'node_modules/@ffmpeg/core/dist/esm');
+  if (fs.existsSync(ffmpegCoreDir)) {
+    app.use('/ffmpeg', express.static(ffmpegCoreDir));
+  }
+
   if (process.env.NODE_ENV !== 'production') {
     const { createServer } = await import('vite');
     const vite = await createServer({
