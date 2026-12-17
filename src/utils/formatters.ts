@@ -81,13 +81,30 @@ function formatDurationRange(minSec: number, maxSec: number): string {
   return `~${formatOne(minSec)} – ${formatOne(maxSec)}`;
 }
 
+export function formatMsPrecise(ms: number): string {
+  const safe = Math.max(0, Math.round(ms));
+  const mins = Math.floor(safe / 60000);
+  const secs = Math.floor((safe % 60000) / 1000);
+  const tenths = Math.floor((safe % 1000) / 100);
+  return `${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}.${tenths}`;
+}
+
 export function estimateConversionTimeText(
   clip: RecordingClip,
-  targetFormat: TranscodeFormat,
+  targetFormat: 'native' | TranscodeFormat,
   quality: ExportQuality,
-  isStaticBrowserHost: boolean
+  isStaticBrowserHost: boolean,
+  willBurnSubtitles = false
 ): string {
   const durationSec = Math.max(2, clip.durationMs / 1000);
+  const burnSec = willBurnSubtitles ? durationSec + 1.5 : 0;
+
+  if (targetFormat === 'native') {
+    const minSec = Math.max(2, burnSec * 0.9);
+    const maxSec = Math.max(minSec + 2, burnSec * 1.2);
+    return formatDurationRange(minSec, maxSec);
+  }
+
   const pixelFactor = Math.max(0.45, (clip.width * clip.height) / (1920 * 1080));
   const qualityFactor = quality === 'high' ? 1.2 : quality === 'medium' ? 1.0 : 0.8;
 
@@ -100,10 +117,11 @@ export function estimateConversionTimeText(
   const baseMultiplier = isStaticBrowserHost ? 2.8 : 0.45;
   const overheadSec = isStaticBrowserHost ? 4 : 1.5;
 
-  const estimatedMid =
+  const transcodeMid =
     overheadSec + durationSec * baseMultiplier * pixelFactor * qualityFactor * formatSpeedFactor;
-  const minSec = Math.max(2, estimatedMid * 0.7);
-  const maxSec = Math.max(minSec + 3, estimatedMid * 1.45);
+  const totalMid = burnSec + transcodeMid;
+  const minSec = Math.max(2, totalMid * 0.75);
+  const maxSec = Math.max(minSec + 3, totalMid * 1.4);
 
   return formatDurationRange(minSec, maxSec);
 }

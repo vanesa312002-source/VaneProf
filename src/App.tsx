@@ -3,6 +3,7 @@ import { InspectorPanel, type InspectorTab } from './components/InspectorPanel';
 import { LibraryView } from './components/LibraryView';
 import { ShortcutsModal } from './components/ShortcutsModal';
 import { StageCanvas } from './components/StageCanvas';
+import { SubtitleEditorModal } from './components/SubtitleEditorModal';
 import { TopBar, type WorkspaceView } from './components/TopBar';
 import { TransportDock } from './components/TransportDock';
 import type {
@@ -14,6 +15,9 @@ import type {
   MediaDeviceOption,
   RecordingClip,
   RecordingState,
+  SubtitleCue,
+  SubtitleEngine,
+  SubtitleStyle,
 } from './types/studio';
 import { StudioAudioMixer } from './utils/audioMixer';
 import { convertVideoInBrowser } from './utils/browserFfmpeg';
@@ -24,6 +28,13 @@ import {
   getCameraBoxDimensions,
   traceMaskPath,
 } from './utils/maskGeometry';
+import {
+  isWebSpeechSupported,
+  LiveSpeechDictator,
+  transcribeClipWithBrowserWhisper,
+} from './utils/speechTranscriber';
+import { DEFAULT_SUBTITLE_STYLE } from './utils/subtitleRenderer';
+import { burnSubtitlesIntoVideo } from './utils/videoSubtitleBurner';
 
 const INITIAL_CAMERA_CONFIG: CameraConfig = {
   visible: true,
@@ -125,6 +136,17 @@ export default function App() {
   const [useCountdown, setUseCountdown] = useState(true);
   const [countdownSeconds, setCountdownSeconds] = useState(3);
 
+  // Subtitles state
+  const [subtitleStyle, setSubtitleStyle] = useState<SubtitleStyle>(DEFAULT_SUBTITLE_STYLE);
+  const [subtitleEngine, setSubtitleEngine] = useState<SubtitleEngine>(() =>
+    isWebSpeechSupported() ? 'webspeech' : 'whisper-local'
+  );
+  const [subtitleLanguage, setSubtitleLanguage] = useState<string>('es-ES');
+  const [liveCues, setLiveCues] = useState<SubtitleCue[]>([]);
+  const [interimSubtitleText, setInterimSubtitleText] = useState<string>('');
+  const [editingSubtitlesClipId, setEditingSubtitlesClipId] = useState<string | null>(null);
+  const [whisperStatusText, setWhisperStatusText] = useState<string | null>(null);
+
   // Clips & Export state
   const [clips, setClips] = useState<RecordingClip[]>([]);
   const [selectedClipId, setSelectedClipId] = useState<string | null>(null);
@@ -151,13 +173,23 @@ export default function App() {
   const mediaRecorderRef = useRef<MediaRecorder | null>(null);
   const recordedChunksRef = useRef<Blob[]>([]);
   const drawFrameRef = useRef<(() => void) | null>(null);
+  const liveSpeechRef = useRef<LiveSpeechDictator | null>(null);
+  const liveCuesRef = useRef<SubtitleCue[]>([]);
 
   // Timing refs for pause-safe elapsed timer
   const accumulatedMsRef = useRef(0);
   const segmentStartMsRef = useRef(0);
   const countdownTimerRef = useRef<number | null>(null);
 
-  // Latest state refs read by compositor loop without tearing down canvas stream
+  // Latest state refs read by compositor loop & speech callbacks without stale closures
+  const recordingStateRef = useRef<RecordingState>(recordingState);
+  recordingStateRef.current = recordingState;
+  const subtitleStyleRef = useRef(subtitleStyle);
+  subtitleStyleRef.current = subtitleStyle;
+  const subtitleEngineRef = useRef(subtitleEngine);
+  subtitleEngineRef.current = subtitleEngine;
+  const subtitleLanguageRef = useRef(subtitleLanguage);
+  subtitleLanguageRef.current = subtitleLanguage;
   const cameraConfigRef = useRef(cameraConfig);
   cameraConfigRef.current = cameraConfig;
   const captureModeRef = useRef(captureMode);
@@ -216,6 +248,7 @@ export default function App() {
     cameraVideoRef.current = camVideo;
 
     return () => {
+      liveSpeechRef.current?.stop();
       mixer.dispose();
       screenCleanupRef.current?.();
       screenStreamRef.current?.getTracks().forEach((t) => t.stop());
@@ -1006,6 +1039,9 @@ export default function App() {
     accumulatedMsRef.current = 0;
     segmentStartMsRef.current = Date.now();
     setElapsedMs(0);
+    liveCuesRef.current = [];
+    setLiveCues([]);
+    setInterimSubtitleText('');
 
     recorder.ondataavailable = (e) => {
       if (e.data && e.data.size > 0) {
@@ -1014,11 +1050,18 @@ export default function App() {
     };
 
     recorder.onstop = () => {
+      liveSpeechRef.current?.stop();
+      liveSpeechRef.current = null;
+      setInterimSubtitleText('');
+
       const totalMs = accumulatedMsRef.current;
       const finalMime = recorder.mimeType || mimeType || 'video/webm';
       const blob = new Blob(recordedChunksRef.current, { type: finalMime });
       const url = URL.createObjectURL(blob);
       const id = crypto.randomUUID();
+      const clipStyle: SubtitleStyle = { ...subtitleStyleRef.current };
+      const snapshotCues = liveCuesRef.current.map((c) => ({ ...c }));
+      const hasAudio = tracks.some((t) => t.kind === 'audio');
 
       setClips((prev) => {
         const clipNumber = prev.length + 1;
@@ -1032,19 +1075,76 @@ export default function App() {
           height: canvas.height,
           createdAt: Date.now(),
           mimeType: finalMime,
-          hasAudio: tracks.some((t) => t.kind === 'audio'),
+          hasAudio,
+          subtitles: snapshotCues,
+          subtitleStyle: clipStyle,
+          burnSubtitlesOnExport: clipStyle.enabled,
         };
         return [newClip, ...prev];
       });
+      liveCuesRef.current = [];
+      setLiveCues([]);
       setSelectedClipId(id);
       setExportFormat('native');
       setInspectorTab('export');
+      recordingStateRef.current = 'idle';
       setRecordingState('idle');
+
+      // If local Whisper engine is selected and subtitles are enabled, run automatic transcription in browser
+      if (clipStyle.enabled && subtitleEngineRef.current === 'whisper-local' && hasAudio) {
+        setWhisperStatusText('Transcribiendo subtítulos con Whisper local...');
+        void transcribeClipWithBrowserWhisper(
+          blob,
+          subtitleLanguageRef.current,
+          (msg) => setWhisperStatusText(msg)
+        )
+          .then((cues) => {
+            setClips((prev) =>
+              prev.map((c) => (c.id === id ? { ...c, subtitles: cues } : c))
+            );
+            setWhisperStatusText(null);
+          })
+          .catch((err) => {
+            setWhisperStatusText(null);
+            setBannerError(
+              err instanceof Error
+                ? `Whisper local: ${err.message}`
+                : 'No se pudo transcribir con Whisper local.'
+            );
+          });
+      }
     };
 
     mediaRecorderRef.current = recorder;
     recorder.start(1000);
+    recordingStateRef.current = 'recording';
     setRecordingState('recording');
+
+    // Start Chrome/Chromium live voice dictation if enabled
+    if (
+      subtitleStyleRef.current.enabled &&
+      subtitleEngineRef.current === 'webspeech' &&
+      isWebSpeechSupported()
+    ) {
+      const dictator = new LiveSpeechDictator({
+        lang: subtitleLanguageRef.current,
+        getElapsedMs: () =>
+          accumulatedMsRef.current +
+          (recordingStateRef.current === 'recording'
+            ? Date.now() - segmentStartMsRef.current
+            : 0),
+        onInterim: (text) => setInterimSubtitleText(text),
+        onCuesCommitted: (newCues) => {
+          const next = [...liveCuesRef.current, ...newCues];
+          liveCuesRef.current = next;
+          setLiveCues(next);
+          setInterimSubtitleText('');
+        },
+        onError: (msg) => setBannerError(msg),
+      });
+      liveSpeechRef.current = dictator;
+      dictator.start();
+    }
   }, [captureBitrate, fps]);
 
   const handleStartRecording = useCallback(() => {
@@ -1096,8 +1196,10 @@ export default function App() {
     const rec = mediaRecorderRef.current;
     if (!rec || rec.state !== 'recording') return;
     rec.pause();
+    liveSpeechRef.current?.pause();
     accumulatedMsRef.current += Date.now() - segmentStartMsRef.current;
     setElapsedMs(accumulatedMsRef.current);
+    recordingStateRef.current = 'paused';
     setRecordingState('paused');
   }, []);
 
@@ -1106,6 +1208,8 @@ export default function App() {
     if (!rec || rec.state !== 'paused') return;
     segmentStartMsRef.current = Date.now();
     rec.resume();
+    liveSpeechRef.current?.resume();
+    recordingStateRef.current = 'recording';
     setRecordingState('recording');
   }, []);
 
@@ -1115,6 +1219,7 @@ export default function App() {
         window.clearInterval(countdownTimerRef.current);
         countdownTimerRef.current = null;
       }
+      recordingStateRef.current = 'idle';
       setRecordingState('idle');
       return;
     }
@@ -1125,6 +1230,8 @@ export default function App() {
       accumulatedMsRef.current += Date.now() - segmentStartMsRef.current;
       setElapsedMs(accumulatedMsRef.current);
     }
+    liveSpeechRef.current?.stop();
+    setInterimSubtitleText('');
     rec.stop();
   }, [recordingState]);
 
@@ -1157,7 +1264,7 @@ export default function App() {
     return () => window.removeEventListener('keydown', onKeyDown);
   });
 
-  // Export Clip (instant native recording format by default, or optional transcoding with server/browser FFmpeg)
+  // Export Clip (burns edited subtitles only at export time when enabled, then delivers native or transcoded format)
   const exportClipWithFormat = async (clip: RecordingClip, format: ExportFormat) => {
     setExportError(null);
     setIsExporting(true);
@@ -1171,10 +1278,23 @@ export default function App() {
         .replace(/^-+|-+$/g, '') || 'grabacion';
 
     try {
+      const willBurnSubtitles =
+        clip.burnSubtitlesOnExport &&
+        clip.subtitles.length > 0 &&
+        clip.subtitleStyle.enabled;
+
+      let sourceBlob = clip.blob;
+      if (willBurnSubtitles) {
+        setExportStatusText('Incrustando subtítulos en el video...');
+        sourceBlob = await burnSubtitlesIntoVideo(clip, (status) =>
+          setExportStatusText(status)
+        );
+      }
+
       if (format === 'native') {
-        const nativeExt = getNativeExtensionFromMime(clip.mimeType);
+        const nativeExt = getNativeExtensionFromMime(sourceBlob.type || clip.mimeType);
         setExportStatusText(`Preparando descarga (${nativeExt.toUpperCase()})...`);
-        triggerBlobDownload(clip.blob, `${safeFileBase}.${nativeExt}`);
+        triggerBlobDownload(sourceBlob, `${safeFileBase}.${nativeExt}`);
         return;
       }
 
@@ -1195,7 +1315,7 @@ export default function App() {
             headers: {
               'Content-Type': 'application/octet-stream',
             },
-            body: clip.blob,
+            body: sourceBlob,
           });
 
           const contentType = response.headers.get('content-type') || '';
@@ -1231,7 +1351,7 @@ export default function App() {
 
       // Client-side WebAssembly FFmpeg conversion (static hosting / GitHub Pages)
       const convertedBlob = await convertVideoInBrowser(
-        clip.blob,
+        sourceBlob,
         format,
         exportQuality,
         (status) => setExportStatusText(status)
@@ -1260,9 +1380,54 @@ export default function App() {
       if (selectedClipId === id) {
         setSelectedClipId(next[0]?.id ?? null);
       }
+      if (editingSubtitlesClipId === id) {
+        setEditingSubtitlesClipId(null);
+      }
       return next;
     });
   };
+
+  const handleUpdateClipSubtitles = (clipId: string, cues: SubtitleCue[]) => {
+    setClips((prev) =>
+      prev.map((c) =>
+        c.id === clipId
+          ? {
+              ...c,
+              subtitles: cues,
+              burnSubtitlesOnExport: cues.length > 0 ? c.burnSubtitlesOnExport : c.burnSubtitlesOnExport,
+            }
+          : c
+      )
+    );
+  };
+
+  const handleUpdateClipStyle = (
+    clipId: string,
+    updater: (prev: SubtitleStyle) => SubtitleStyle
+  ) => {
+    setClips((prev) =>
+      prev.map((c) =>
+        c.id === clipId ? { ...c, subtitleStyle: updater(c.subtitleStyle) } : c
+      )
+    );
+  };
+
+  const handleToggleBurnSubtitlesOnExport = (clipId: string, burn: boolean) => {
+    setClips((prev) =>
+      prev.map((c) =>
+        c.id === clipId
+          ? {
+              ...c,
+              burnSubtitlesOnExport: burn,
+              subtitleStyle: burn ? { ...c.subtitleStyle, enabled: true } : c.subtitleStyle,
+            }
+          : c
+      )
+    );
+  };
+
+  const editingSubtitlesClip =
+    clips.find((c) => c.id === editingSubtitlesClipId) ?? null;
 
   return (
     <div className="h-screen flex flex-col bg-[#0B0D11] text-slate-100 overflow-hidden">
@@ -1317,6 +1482,12 @@ export default function App() {
         </div>
       )}
 
+      {whisperStatusText && (
+        <div className="px-6 py-2 bg-blue-950/60 border-b border-blue-500/30 text-xs text-blue-100 flex items-center justify-between gap-3">
+          <span>{whisperStatusText}</span>
+        </div>
+      )}
+
       {activeView === 'studio' ? (
         <main className="flex-1 min-h-0 flex flex-col lg:flex-row gap-4 p-4 overflow-hidden">
           {/* Left / Center Dominant Studio Stage + Transport Dock */}
@@ -1350,6 +1521,12 @@ export default function App() {
               onEnableCamera={() => void startCameraCapture(selectedCameraId || undefined)}
               recordingState={recordingState}
               countdownSeconds={countdownSeconds}
+              subtitleStyle={subtitleStyle}
+              onChangeSubtitleStyle={setSubtitleStyle}
+              liveCues={liveCues}
+              interimSubtitleText={interimSubtitleText}
+              elapsedMs={elapsedMs}
+              showSubtitlePreview={inspectorTab === 'subtitles'}
             />
 
             <TransportDock
@@ -1441,6 +1618,14 @@ export default function App() {
             exportStatusText={exportStatusText}
             exportError={exportError}
             onExportClip={(clip) => void exportClipWithFormat(clip, exportFormat)}
+            subtitleStyle={subtitleStyle}
+            onChangeSubtitleStyle={setSubtitleStyle}
+            subtitleEngine={subtitleEngine}
+            onChangeSubtitleEngine={setSubtitleEngine}
+            subtitleLanguage={subtitleLanguage}
+            onChangeSubtitleLanguage={setSubtitleLanguage}
+            onOpenSubtitleEditor={(clipId) => setEditingSubtitlesClipId(clipId)}
+            onToggleBurnSubtitlesOnExport={handleToggleBurnSubtitlesOnExport}
           />
         </main>
       ) : (
@@ -1448,11 +1633,21 @@ export default function App() {
           clips={clips}
           onRenameClip={handleRenameClip}
           onDeleteClip={handleDeleteClip}
+          onOpenSubtitleEditor={(clipId) => setEditingSubtitlesClipId(clipId)}
           onExportClipWithFormat={(clip, fmt) => void exportClipWithFormat(clip, fmt)}
           exportingClipId={exportingClipId}
           onBackToStudio={() => setActiveView('studio')}
         />
       )}
+
+      <SubtitleEditorModal
+        clip={editingSubtitlesClip}
+        defaultLang={subtitleLanguage}
+        onClose={() => setEditingSubtitlesClipId(null)}
+        onUpdateClipSubtitles={handleUpdateClipSubtitles}
+        onUpdateClipStyle={handleUpdateClipStyle}
+        onToggleBurnOnExport={handleToggleBurnSubtitlesOnExport}
+      />
 
       <ShortcutsModal open={shortcutsOpen} onClose={() => setShortcutsOpen(false)} />
     </div>

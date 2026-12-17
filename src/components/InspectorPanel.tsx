@@ -1,10 +1,12 @@
-import React, { useRef } from 'react';
+import React, { useEffect, useRef } from 'react';
 import {
   AppWindow,
   Camera,
+  Captions,
   CheckCircle2,
   Circle,
   Clock,
+  Cpu,
   Crop,
   Download,
   ExternalLink,
@@ -30,6 +32,8 @@ import type {
   MaskType,
   MediaDeviceOption,
   RecordingClip,
+  SubtitleEngine,
+  SubtitleStyle,
 } from '../types/studio';
 import {
   estimateConversionTimeText,
@@ -38,9 +42,12 @@ import {
   formatTimecode,
   getNativeExtensionFromMime,
 } from '../utils/formatters';
+import { isWebSpeechSupported, SUBTITLE_LANGUAGES } from '../utils/speechTranscriber';
+import { drawSubtitleOnCanvas } from '../utils/subtitleRenderer';
 import { PolygonVertexEditor } from './PolygonVertexEditor';
+import { SubtitleStyleControls } from './SubtitleStyleControls';
 
-export type InspectorTab = 'sources' | 'mask' | 'export';
+export type InspectorTab = 'sources' | 'mask' | 'subtitles' | 'export';
 
 interface InspectorPanelProps {
   activeTab: InspectorTab;
@@ -95,6 +102,14 @@ interface InspectorPanelProps {
   exportStatusText: string | null;
   exportError: string | null;
   onExportClip: (clip: RecordingClip) => void;
+  subtitleStyle: SubtitleStyle;
+  onChangeSubtitleStyle: (updater: (prev: SubtitleStyle) => SubtitleStyle) => void;
+  subtitleEngine: SubtitleEngine;
+  onChangeSubtitleEngine: (engine: SubtitleEngine) => void;
+  subtitleLanguage: string;
+  onChangeSubtitleLanguage: (lang: string) => void;
+  onOpenSubtitleEditor: (clipId: string) => void;
+  onToggleBurnSubtitlesOnExport: (clipId: string, burn: boolean) => void;
 }
 
 const BORDER_SWATCHES = ['#FFFFFF', '#3B82F6', '#E11D48', '#10B981', '#F59E0B', '#0F172A'];
@@ -162,9 +177,56 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
   exportStatusText,
   exportError,
   onExportClip,
+  subtitleStyle,
+  onChangeSubtitleStyle,
+  subtitleEngine,
+  onChangeSubtitleEngine,
+  subtitleLanguage,
+  onChangeSubtitleLanguage,
+  onOpenSubtitleEditor,
+  onToggleBurnSubtitlesOnExport,
 }) => {
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const previewVideoRef = useRef<HTMLVideoElement | null>(null);
+  const previewCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const selectedClip = clips.find((c) => c.id === selectedClipId) ?? clips[0] ?? null;
+
+  const webSpeechAvailable = isWebSpeechSupported();
+
+  // Keep export preview canvas synced with selected clip subtitles & style
+  useEffect(() => {
+    if (activeTab !== 'export' || !selectedClip) return;
+    let rafId = 0;
+
+    const renderPreview = () => {
+      const video = previewVideoRef.current;
+      const canvas = previewCanvasRef.current;
+      if (video && canvas) {
+        const w = selectedClip.width || 1280;
+        const h = selectedClip.height || 720;
+        if (canvas.width !== w) canvas.width = w;
+        if (canvas.height !== h) canvas.height = h;
+        const ctx = canvas.getContext('2d');
+        if (ctx) {
+          ctx.clearRect(0, 0, w, h);
+          if (selectedClip.burnSubtitlesOnExport && selectedClip.subtitleStyle.enabled) {
+            drawSubtitleOnCanvas(
+              ctx,
+              w,
+              h,
+              selectedClip.subtitles,
+              video.currentTime * 1000,
+              selectedClip.subtitleStyle
+            );
+          }
+        }
+      }
+      rafId = window.requestAnimationFrame(renderPreview);
+    };
+
+    rafId = window.requestAnimationFrame(renderPreview);
+    return () => window.cancelAnimationFrame(rafId);
+  }, [activeTab, selectedClip]);
 
   const snapCamera = (preset: 'tl' | 'tr' | 'center' | 'bl' | 'br') => {
     const margin = 0.03;
@@ -186,11 +248,12 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
     <aside className="w-full lg:w-[360px] shrink-0 bg-[#12151C] border border-white/[0.08] rounded-xl flex flex-col min-h-0 overflow-hidden">
       {/* Segmented Inspector Tabs */}
       <div className="p-2 border-b border-white/[0.08] shrink-0">
-        <div className="grid grid-cols-3 gap-1 p-1 bg-[#0B0D11] rounded-lg">
+        <div className="grid grid-cols-4 gap-1 p-1 bg-[#0B0D11] rounded-lg">
           {(
             [
               { id: 'sources', label: 'Fuentes' },
               { id: 'mask', label: 'Cámara' },
+              { id: 'subtitles', label: 'Subtítulos' },
               { id: 'export', label: clips.length > 0 ? `Exportar (${clips.length})` : 'Exportar' },
             ] as const
           ).map((tab) => (
@@ -198,7 +261,7 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
               key={tab.id}
               type="button"
               onClick={() => onSelectTab(tab.id)}
-              className={`px-3 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap truncate ${
+              className={`px-2 py-1.5 text-[11px] font-medium rounded-md transition-colors whitespace-nowrap truncate ${
                 activeTab === tab.id
                   ? 'bg-[#1D222D] text-white'
                   : 'text-slate-400 hover:text-slate-200'
@@ -970,6 +1033,127 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
           </>
         )}
 
+        {activeTab === 'subtitles' && (
+          <div className="space-y-5">
+            <section className="space-y-3">
+              <div className="flex items-center justify-between">
+                <h3 className="text-xs font-semibold text-slate-200">
+                  Dictado y transcripción automática
+                </h3>
+                <button
+                  type="button"
+                  onClick={() =>
+                    onChangeSubtitleStyle((prev) => ({ ...prev, enabled: !prev.enabled }))
+                  }
+                  className={`px-2.5 py-1 text-xs font-medium rounded-md transition-colors ${
+                    subtitleStyle.enabled
+                      ? 'bg-emerald-500/15 text-emerald-300'
+                      : 'bg-white/[0.06] text-slate-400'
+                  }`}
+                >
+                  {subtitleStyle.enabled ? 'Activados' : 'Desactivados'}
+                </button>
+              </div>
+
+              <p className="text-[11px] text-slate-400 leading-relaxed">
+                Los subtítulos se transcriben directo en tu navegador sin claves ni APIs externas, y puedes editarlos después antes de incrustarlos al exportar.
+              </p>
+
+              {/* Engine Selection */}
+              <div className="grid grid-cols-2 gap-2">
+                <button
+                  type="button"
+                  onClick={() => onChangeSubtitleEngine('webspeech')}
+                  className={`text-left p-2.5 rounded-lg border transition-colors ${
+                    subtitleEngine === 'webspeech'
+                      ? 'bg-blue-600/15 border-blue-500/50 text-white'
+                      : 'bg-white/[0.03] border-white/[0.08] text-slate-300 hover:bg-white/[0.06]'
+                  }`}
+                >
+                  <div className="flex items-center gap-1.5 text-xs font-semibold">
+                    <Mic className="w-3.5 h-3.5 text-blue-400 shrink-0" />
+                    <span>Dictado Chrome</span>
+                  </div>
+                  <p className="text-[10px] text-slate-400 mt-1">
+                    En tiempo real durante la grabación.
+                  </p>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => onChangeSubtitleEngine('whisper-local')}
+                  className={`text-left p-2.5 rounded-lg border transition-colors ${
+                    subtitleEngine === 'whisper-local'
+                      ? 'bg-blue-600/15 border-blue-500/50 text-white'
+                      : 'bg-white/[0.03] border-white/[0.08] text-slate-300 hover:bg-white/[0.06]'
+                  }`}
+                >
+                  <div className="flex items-center gap-1.5 text-xs font-semibold">
+                    <Cpu className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+                    <span>Whisper local</span>
+                  </div>
+                  <p className="text-[10px] text-slate-400 mt-1">
+                    IA local en el navegador al detener.
+                  </p>
+                </button>
+              </div>
+
+              {subtitleEngine === 'webspeech' && !webSpeechAvailable && (
+                <div className="p-2.5 rounded-lg bg-amber-950/35 border border-amber-500/30 space-y-1.5">
+                  <p className="text-[11px] text-amber-200/90 leading-relaxed">
+                    Este navegador no expone dictado en vivo (Web Speech API). Cambia a «Whisper local» para transcribir directamente en tu navegador.
+                  </p>
+                  <button
+                    type="button"
+                    onClick={() => onChangeSubtitleEngine('whisper-local')}
+                    className="px-2.5 py-1 text-[11px] font-semibold text-white bg-blue-600 hover:bg-blue-500 rounded-md transition-colors"
+                  >
+                    Cambiar a Whisper local
+                  </button>
+                </div>
+              )}
+
+              {subtitleEngine === 'whisper-local' && (
+                <p className="text-[11px] text-slate-400 bg-white/[0.03] border border-white/[0.08] rounded-lg p-2.5 leading-relaxed">
+                  Al detener la grabación, Whisper se descarga una sola vez en caché (~40 MB, sin API keys) y genera los subtítulos localmente usando WebGPU/WebAssembly.
+                </p>
+              )}
+
+              {/* Language */}
+              <div className="space-y-1.5">
+                <label className="text-[11px] text-slate-400 block">Idioma hablado</label>
+                <select
+                  aria-label="Idioma de transcripción"
+                  value={subtitleLanguage}
+                  onChange={(e) => onChangeSubtitleLanguage(e.target.value)}
+                  className="w-full px-3 py-2 text-xs text-slate-200 bg-[#0B0D11] border border-white/[0.1] rounded-lg focus:outline-none focus:border-blue-500"
+                >
+                  {SUBTITLE_LANGUAGES.map((lang) => (
+                    <option key={lang.code} value={lang.code}>
+                      {lang.label}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            </section>
+
+            {/* Full Pre-recording Visual & Animation Styling */}
+            <section className="pt-4 border-t border-white/[0.08] space-y-3">
+              <div className="flex items-center justify-between">
+                <h3 className="text-xs font-semibold text-slate-200">
+                  Diseño y efectos de subtítulo
+                </h3>
+                <span className="text-[10px] text-slate-500">Arrastrable en el lienzo</span>
+              </div>
+
+              <SubtitleStyleControls
+                style={subtitleStyle}
+                onChangeStyle={onChangeSubtitleStyle}
+              />
+            </section>
+          </div>
+        )}
+
         {activeTab === 'export' && (
           <>
             {!selectedClip ? (
@@ -979,7 +1163,7 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
                   Aún no hay grabaciones
                 </p>
                 <p className="text-xs text-slate-500 max-w-xs mx-auto leading-relaxed">
-                  Cuando detengas una grabación, aparecerá aquí lista para previsualizar y exportar en MP4, WebM, MOV, MKV, AVI o GIF.
+                  Cuando detengas una grabación, aparecerá aquí lista para previsualizar, editar subtítulos y exportar.
                 </p>
               </div>
             ) : (
@@ -1001,15 +1185,20 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
                   </div>
                 )}
 
-                {/* Video Preview */}
+                {/* Video Preview with live non-destructive Subtitle Overlay */}
                 <div className="space-y-2">
-                  <div className="rounded-lg overflow-hidden bg-black border border-white/[0.08]">
+                  <div className="relative rounded-lg overflow-hidden bg-black border border-white/[0.08] aspect-video">
                     <video
+                      ref={previewVideoRef}
                       key={selectedClip.id}
                       src={selectedClip.url}
                       controls
                       playsInline
-                      className="w-full aspect-video object-contain"
+                      className="w-full h-full object-contain"
+                    />
+                    <canvas
+                      ref={previewCanvasRef}
+                      className="pointer-events-none absolute inset-0 w-full h-full object-contain"
                     />
                   </div>
                   <div className="flex items-center gap-2 text-xs text-slate-400 font-mono tabular-nums">
@@ -1021,6 +1210,52 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
                     <span aria-hidden="true">·</span>
                     <span>{formatBytes(selectedClip.blob.size)}</span>
                   </div>
+                </div>
+
+                {/* Subtitle Editing & Burn-in Controls */}
+                <div className="p-3 rounded-lg bg-[#0B0D11] border border-white/[0.08] space-y-2.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-2">
+                      <Captions className="w-4 h-4 text-blue-400 shrink-0" />
+                      <div>
+                        <span className="text-xs font-semibold text-slate-200 block">
+                          Subtítulos ({selectedClip.subtitles.length})
+                        </span>
+                        <span className="text-[10px] text-slate-400 block">
+                          No destructivos hasta exportar
+                        </span>
+                      </div>
+                    </div>
+
+                    <button
+                      type="button"
+                      onClick={() => onOpenSubtitleEditor(selectedClip.id)}
+                      className="px-2.5 py-1.5 text-xs font-semibold text-white bg-white/[0.08] hover:bg-white/[0.15] rounded-md transition-colors whitespace-nowrap"
+                    >
+                      {selectedClip.subtitles.length > 0
+                        ? 'Editar subtítulos'
+                        : 'Crear / Transcribir'}
+                    </button>
+                  </div>
+
+                  {selectedClip.subtitles.length > 0 && (
+                    <label className="flex items-center justify-between gap-2 pt-2 border-t border-white/[0.06] cursor-pointer">
+                      <span className="text-[11px] text-slate-300">
+                        Incrustar subtítulos al exportar video
+                      </span>
+                      <input
+                        type="checkbox"
+                        checked={
+                          selectedClip.burnSubtitlesOnExport &&
+                          selectedClip.subtitleStyle.enabled
+                        }
+                        onChange={(e) =>
+                          onToggleBurnSubtitlesOnExport(selectedClip.id, e.target.checked)
+                        }
+                        className="accent-blue-500 w-3.5 h-3.5"
+                      />
+                    </label>
+                  )}
                 </div>
 
                 {/* File Name */}
@@ -1040,13 +1275,18 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
                   const isStaticHost =
                     typeof window !== 'undefined' &&
                     window.location.hostname.endsWith('.github.io');
+                  const willBurnSubtitles =
+                    selectedClip.burnSubtitlesOnExport &&
+                    selectedClip.subtitles.length > 0 &&
+                    selectedClip.subtitleStyle.enabled;
                   const estimatedWait =
-                    exportFormat !== 'native'
+                    exportFormat !== 'native' || willBurnSubtitles
                       ? estimateConversionTimeText(
                           selectedClip,
                           exportFormat,
                           exportQuality,
-                          isStaticHost
+                          isStaticHost,
+                          willBurnSubtitles
                         )
                       : null;
 
@@ -1079,11 +1319,13 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
                               <span>Original grabado (.{nativeExt})</span>
                             </span>
                             <span className="text-[11px] font-mono text-emerald-300">
-                              Instantáneo
+                              {willBurnSubtitles ? 'Con incrustación' : 'Instantáneo'}
                             </span>
                           </div>
                           <p className="text-[11px] text-slate-400 mt-1">
-                            Entrega el archivo exacto con el que grabó tu navegador, sin recodificación ni esperas.
+                            {willBurnSubtitles
+                              ? 'Conserva el formato nativo del navegador e incrusta tus subtítulos con efectos al exportar.'
+                              : 'Entrega el archivo exacto con el que grabó tu navegador, sin recodificación ni esperas.'}
                           </p>
                         </button>
 
@@ -1125,46 +1367,50 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
                         )}
                       </div>
 
-                      {/* Quality & Conversion Time Warning (only when converting) */}
+                      {/* Quality selector (when converting to another format) */}
                       {exportFormat !== 'native' && (
-                        <>
-                          <div className="space-y-1.5">
-                            <span className="text-xs text-slate-300 block">Calidad de conversión</span>
-                            <div className="grid grid-cols-3 gap-1 p-1 bg-[#0B0D11] rounded-lg">
-                              {(
-                                [
-                                  { id: 'high', label: 'Alta' },
-                                  { id: 'medium', label: 'Media' },
-                                  { id: 'compact', label: 'Compacta' },
-                                ] as const
-                              ).map((q) => (
-                                <button
-                                  key={q.id}
-                                  type="button"
-                                  onClick={() => onChangeExportQuality(q.id)}
-                                  className={`py-1.5 text-xs font-medium rounded-md transition-colors ${
-                                    exportQuality === q.id
-                                      ? 'bg-[#1D222D] text-white'
-                                      : 'text-slate-400 hover:text-slate-200'
-                                  }`}
-                                >
-                                  {q.label}
-                                </button>
-                              ))}
-                            </div>
+                        <div className="space-y-1.5">
+                          <span className="text-xs text-slate-300 block">Calidad de conversión</span>
+                          <div className="grid grid-cols-3 gap-1 p-1 bg-[#0B0D11] rounded-lg">
+                            {(
+                              [
+                                { id: 'high', label: 'Alta' },
+                                { id: 'medium', label: 'Media' },
+                                { id: 'compact', label: 'Compacta' },
+                              ] as const
+                            ).map((q) => (
+                              <button
+                                key={q.id}
+                                type="button"
+                                onClick={() => onChangeExportQuality(q.id)}
+                                className={`py-1.5 text-xs font-medium rounded-md transition-colors ${
+                                  exportQuality === q.id
+                                    ? 'bg-[#1D222D] text-white'
+                                    : 'text-slate-400 hover:text-slate-200'
+                                }`}
+                              >
+                                {q.label}
+                              </button>
+                            ))}
                           </div>
+                        </div>
+                      )}
 
-                          <div className="p-3 rounded-lg bg-amber-950/35 border border-amber-500/30 space-y-1">
-                            <div className="flex items-center gap-2 text-xs font-semibold text-amber-200">
-                              <Clock className="w-3.5 h-3.5 text-amber-400 shrink-0" />
-                              <span>Tiempo estimado: {estimatedWait}</span>
-                            </div>
-                            <p className="text-[11px] text-amber-100/80 leading-relaxed">
-                              Convertir a {exportFormat.toUpperCase()} requiere recodificar fotograma por fotograma según la duración y resolución del video
-                              {isStaticHost ? ' (procesamiento local en navegador; la primera vez descarga el motor ~31 MB).' : '.'}
-                            </p>
+                      {/* Conversion / Subtitle Burn Time Warning */}
+                      {estimatedWait && (
+                        <div className="p-3 rounded-lg bg-amber-950/35 border border-amber-500/30 space-y-1">
+                          <div className="flex items-center gap-2 text-xs font-semibold text-amber-200">
+                            <Clock className="w-3.5 h-3.5 text-amber-400 shrink-0" />
+                            <span>Tiempo estimado: {estimatedWait}</span>
                           </div>
-                        </>
+                          <p className="text-[11px] text-amber-100/80 leading-relaxed">
+                            {willBurnSubtitles && exportFormat === 'native'
+                              ? 'Incrustar los subtítulos con animaciones y efectos se procesa en tiempo real según la duración del video.'
+                              : willBurnSubtitles
+                                ? `Se incrustarán los subtítulos y luego se recodificará a ${exportFormat.toUpperCase()}${isStaticHost ? ' (motor local en navegador).' : '.'}`
+                                : `Convertir a ${exportFormat.toUpperCase()} requiere recodificar fotograma por fotograma según la duración y resolución del video${isStaticHost ? ' (procesamiento local en navegador; la primera vez descarga el motor ~31 MB).' : '.'}`}
+                          </p>
+                        </div>
                       )}
 
                       {exportError && (
@@ -1180,17 +1426,25 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
                         {isExporting ? (
                           <>
                             <Loader2 className="w-4 h-4 animate-spin" />
-                            <span>{exportStatusText || 'Convirtiendo video...'}</span>
+                            <span>{exportStatusText || 'Procesando video...'}</span>
                           </>
                         ) : exportFormat === 'native' ? (
                           <>
                             <Download className="w-4 h-4" />
-                            <span>Descargar original (.{nativeExt})</span>
+                            <span>
+                              {willBurnSubtitles
+                                ? `Incrustar y descargar (.${nativeExt})`
+                                : `Descargar original (.${nativeExt})`}
+                            </span>
                           </>
                         ) : (
                           <>
                             <Download className="w-4 h-4" />
-                            <span>Convertir y descargar (.{exportFormat})</span>
+                            <span>
+                              {willBurnSubtitles
+                                ? `Incrustar, convertir y descargar (.${exportFormat})`
+                                : `Convertir y descargar (.${exportFormat})`}
+                            </span>
                           </>
                         )}
                       </button>

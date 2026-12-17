@@ -1,5 +1,14 @@
 import React, { useState } from 'react';
-import { ArrowLeft, Clock, Download, Film, Loader2, Search, Trash2 } from 'lucide-react';
+import {
+  ArrowLeft,
+  Captions,
+  Clock,
+  Download,
+  Film,
+  Loader2,
+  Search,
+  Trash2,
+} from 'lucide-react';
 import type { ExportFormat, RecordingClip } from '../types/studio';
 import {
   estimateConversionTimeText,
@@ -13,6 +22,7 @@ interface LibraryViewProps {
   clips: RecordingClip[];
   onRenameClip: (id: string, name: string) => void;
   onDeleteClip: (id: string) => void;
+  onOpenSubtitleEditor: (clipId: string) => void;
   onExportClipWithFormat: (clip: RecordingClip, format: ExportFormat) => void;
   exportingClipId: string | null;
   onBackToStudio: () => void;
@@ -22,6 +32,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
   clips,
   onRenameClip,
   onDeleteClip,
+  onOpenSubtitleEditor,
   onExportClipWithFormat,
   exportingClipId,
   onBackToStudio,
@@ -90,9 +101,13 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
             const nativeExt = getNativeExtensionFromMime(clip.mimeType);
             const fmt = rowFormats[clip.id] ?? 'native';
             const isExportingThis = exportingClipId === clip.id;
+            const willBurnSubtitles =
+              clip.burnSubtitlesOnExport &&
+              clip.subtitles.length > 0 &&
+              clip.subtitleStyle.enabled;
             const estimatedWait =
-              fmt !== 'native'
-                ? estimateConversionTimeText(clip, fmt, 'high', isStaticHost)
+              fmt !== 'native' || willBurnSubtitles
+                ? estimateConversionTimeText(clip, fmt, 'high', isStaticHost, willBurnSubtitles)
                 : null;
 
             return (
@@ -130,6 +145,23 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
                   </div>
 
                   <div className="space-y-2 pt-2 border-t border-white/[0.06]">
+                    <div className="flex items-center justify-between gap-2">
+                      <button
+                        type="button"
+                        onClick={() => onOpenSubtitleEditor(clip.id)}
+                        className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-[11px] font-medium text-slate-200 bg-white/[0.05] hover:bg-white/[0.1] border border-white/[0.08] rounded-md transition-colors whitespace-nowrap"
+                      >
+                        <Captions className="w-3.5 h-3.5 text-blue-400" />
+                        <span>Subtítulos ({clip.subtitles.length})</span>
+                      </button>
+
+                      {willBurnSubtitles && (
+                        <span className="text-[10px] text-emerald-300 font-medium">
+                          Se incrustan al exportar
+                        </span>
+                      )}
+                    </div>
+
                     <div className="flex items-center gap-2">
                       <select
                         aria-label="Formato de exportación"
@@ -159,12 +191,18 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
                         {isExportingThis ? (
                           <>
                             <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                            <span>Convirtiendo...</span>
+                            <span>Procesando...</span>
                           </>
                         ) : (
                           <>
                             <Download className="w-3.5 h-3.5" />
-                            <span>{fmt === 'native' ? 'Descargar' : 'Convertir'}</span>
+                            <span>
+                              {fmt === 'native'
+                                ? willBurnSubtitles
+                                  ? 'Incrustar'
+                                  : 'Descargar'
+                                : 'Convertir'}
+                            </span>
                           </>
                         )}
                       </button>
@@ -182,7 +220,11 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
                     {estimatedWait && (
                       <div className="flex items-center gap-1.5 text-[11px] text-amber-200/90">
                         <Clock className="w-3 h-3 text-amber-400 shrink-0" />
-                        <span>Requiere conversión · Tiempo estimado: {estimatedWait}</span>
+                        <span>
+                          {willBurnSubtitles && fmt === 'native'
+                            ? `Incrustar subtítulos · Estimado: ${estimatedWait}`
+                            : `Requiere procesamiento · Estimado: ${estimatedWait}`}
+                        </span>
                       </div>
                     )}
                   </div>

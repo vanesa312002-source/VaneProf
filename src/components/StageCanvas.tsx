@@ -1,4 +1,4 @@
-import React, { useRef, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   AppWindow,
   Camera,
@@ -15,12 +15,15 @@ import type {
   CaptureMode,
   CropRect,
   RecordingState,
+  SubtitleCue,
+  SubtitleStyle,
 } from '../types/studio';
 import {
   buildSvgMaskPath,
   getAspectNumeric,
   getCameraBoxDimensions,
 } from '../utils/maskGeometry';
+import { drawSubtitleOnCanvas } from '../utils/subtitleRenderer';
 
 interface StageCanvasProps {
   canvasRef: React.RefObject<HTMLCanvasElement | null>;
@@ -45,6 +48,12 @@ interface StageCanvasProps {
   onEnableCamera: () => void;
   recordingState: RecordingState;
   countdownSeconds: number;
+  subtitleStyle: SubtitleStyle;
+  onChangeSubtitleStyle: (updater: (prev: SubtitleStyle) => SubtitleStyle) => void;
+  liveCues: SubtitleCue[];
+  interimSubtitleText: string;
+  elapsedMs: number;
+  showSubtitlePreview: boolean;
 }
 
 type DragTarget =
@@ -68,6 +77,13 @@ type DragTarget =
       startClientX: number;
       startClientY: number;
       startCrop: CropRect;
+    }
+  | {
+      kind: 'sub-move';
+      startClientX: number;
+      startClientY: number;
+      startX: number;
+      startY: number;
     };
 
 export const StageCanvas: React.FC<StageCanvasProps> = ({
@@ -93,14 +109,79 @@ export const StageCanvas: React.FC<StageCanvasProps> = ({
   onEnableCamera,
   recordingState,
   countdownSeconds,
+  subtitleStyle,
+  onChangeSubtitleStyle,
+  liveCues,
+  interimSubtitleText,
+  elapsedMs,
+  showSubtitlePreview,
 }) => {
   const svgRef = useRef<SVGSVGElement | null>(null);
+  const subtitleCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const [dragTarget, setDragTarget] = useState<DragTarget | null>(null);
   const [hoverCam, setHoverCam] = useState(false);
+  const [subtitleBox, setSubtitleBox] = useState<{
+    x: number;
+    y: number;
+    width: number;
+    height: number;
+  } | null>(null);
 
   const stageW = isEditingCrop ? sourceWidth : outputWidth;
   const stageH = isEditingCrop ? sourceHeight : outputHeight;
+
+  // Render non-destructive subtitle preview overlay (live dictation during recording OR sample preview on Subtítulos tab)
+  useEffect(() => {
+    const subCanvas = subtitleCanvasRef.current;
+    if (!subCanvas) return;
+    if (subCanvas.width !== stageW) subCanvas.width = stageW;
+    if (subCanvas.height !== stageH) subCanvas.height = stageH;
+
+    const ctx = subCanvas.getContext('2d');
+    if (!ctx) return;
+
+    ctx.clearRect(0, 0, stageW, stageH);
+
+    if (isEditingCrop || !subtitleStyle.enabled) {
+      setSubtitleBox(null);
+      return;
+    }
+
+    const isActivelyRecording =
+      recordingState === 'recording' || recordingState === 'paused';
+
+    let textOverride: string | null = null;
+    if (isActivelyRecording) {
+      if (interimSubtitleText.trim()) {
+        textOverride = interimSubtitleText;
+      }
+    } else if (showSubtitlePreview) {
+      textOverride = 'Así se verán tus subtítulos en el video';
+    }
+
+    const { box } = drawSubtitleOnCanvas(
+      ctx,
+      stageW,
+      stageH,
+      isActivelyRecording ? liveCues : [],
+      elapsedMs,
+      subtitleStyle,
+      textOverride
+    );
+
+    setSubtitleBox(box ?? null);
+  }, [
+    stageW,
+    stageH,
+    isEditingCrop,
+    subtitleStyle,
+    recordingState,
+    liveCues,
+    interimSubtitleText,
+    elapsedMs,
+    showSubtitlePreview,
+  ]);
 
   const camBox = getCameraBoxDimensions(stageW, stageH, cameraConfig);
   const camMaskSvg = buildSvgMaskPath(camBox.width, camBox.height, cameraConfig);
@@ -192,6 +273,18 @@ export const StageCanvas: React.FC<StageCanvasProps> = ({
       return;
     }
 
+    if (dragTarget.kind === 'sub-move') {
+      const nextX = Math.min(Math.max(0.08, dragTarget.startX + dx), 0.92);
+      const nextY = Math.min(Math.max(0.08, dragTarget.startY + dy), 0.94);
+      onChangeSubtitleStyle((prev) => ({
+        ...prev,
+        positionPreset: 'custom',
+        x: nextX,
+        y: nextY,
+      }));
+      return;
+    }
+
     if (dragTarget.kind === 'crop-resize') {
       const sc = dragTarget.startCrop;
       const minSize = 0.08;
@@ -259,6 +352,12 @@ export const StageCanvas: React.FC<StageCanvasProps> = ({
         <canvas
           ref={canvasRef}
           className="block w-full h-full object-contain"
+        />
+
+        {/* Live Subtitle Preview Canvas (non-destructive; never baked into raw recording) */}
+        <canvas
+          ref={subtitleCanvasRef}
+          className="pointer-events-none absolute inset-0 w-full h-full object-contain"
         />
 
         {/* Interactive SVG Overlay Layer */}
@@ -455,6 +554,46 @@ export const StageCanvas: React.FC<StageCanvasProps> = ({
                 </>
               )}
             </g>
+          )}
+          {/* Draggable Subtitle Preview Handle */}
+          {!isEditingCrop && subtitleBox && (
+            <rect
+              x={subtitleBox.x}
+              y={subtitleBox.y}
+              width={subtitleBox.width}
+              height={subtitleBox.height}
+              rx={8}
+              fill="transparent"
+              stroke={dragTarget?.kind === 'sub-move' ? '#3B82F6' : 'rgba(255,255,255,0.22)'}
+              strokeWidth={Math.max(1.5, stageW * 0.0014)}
+              strokeDasharray={`${Math.max(4, stageW * 0.004)} ${Math.max(3, stageW * 0.003)}`}
+              className="cursor-grab active:cursor-grabbing"
+              onPointerDown={(e) => {
+                const startX =
+                  subtitleStyle.positionPreset === 'custom'
+                    ? subtitleStyle.x
+                    : subtitleStyle.align === 'left'
+                      ? 0.25
+                      : subtitleStyle.align === 'right'
+                        ? 0.75
+                        : 0.5;
+                const startY =
+                  subtitleStyle.positionPreset === 'top'
+                    ? 0.12
+                    : subtitleStyle.positionPreset === 'center'
+                      ? 0.5
+                      : subtitleStyle.positionPreset === 'bottom'
+                        ? 0.86
+                        : subtitleStyle.y;
+                startDrag(e, {
+                  kind: 'sub-move',
+                  startClientX: e.clientX,
+                  startClientY: e.clientY,
+                  startX,
+                  startY,
+                });
+              }}
+            />
           )}
         </svg>
 
