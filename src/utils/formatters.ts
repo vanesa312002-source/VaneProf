@@ -97,11 +97,21 @@ export function estimateConversionTimeText(
   willBurnSubtitles = false
 ): string {
   const durationSec = Math.max(2, clip.durationMs / 1000);
-  const burnSec = willBurnSubtitles ? durationSec + 1.5 : 0;
+  const canFastWebCodecs =
+    typeof window !== 'undefined' &&
+    'VideoEncoder' in window &&
+    'AudioEncoder' in window &&
+    typeof HTMLVideoElement !== 'undefined' &&
+    'requestVideoFrameCallback' in HTMLVideoElement.prototype;
+  const burnSec = willBurnSubtitles
+    ? canFastWebCodecs
+      ? durationSec * 0.3 + 1.5
+      : durationSec + 1.5
+    : 0;
 
   if (targetFormat === 'native') {
-    const minSec = Math.max(2, burnSec * 0.9);
-    const maxSec = Math.max(minSec + 2, burnSec * 1.2);
+    const minSec = Math.max(2, burnSec * 0.85);
+    const maxSec = Math.max(minSec + 2, burnSec * 1.3);
     return formatDurationRange(minSec, maxSec);
   }
 

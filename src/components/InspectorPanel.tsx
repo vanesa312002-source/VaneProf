@@ -1405,9 +1405,9 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
                           </div>
                           <p className="text-[11px] text-amber-100/80 leading-relaxed">
                             {willBurnSubtitles && exportFormat === 'native'
-                              ? 'Incrustar los subtítulos con animaciones y efectos se procesa en tiempo real según la duración del video.'
+                              ? 'Incrustar subtítulos re-renderiza los fotogramas con aceleración por hardware (hasta 4× más rápido que la duración real). Si prefieres descarga instantánea sin incrustar, desmarca «Incrustar subtítulos al exportar video».'
                               : willBurnSubtitles
-                                ? `Se incrustarán los subtítulos y luego se recodificará a ${exportFormat.toUpperCase()}${isStaticHost ? ' (motor local en navegador).' : '.'}`
+                                ? `Se incrustarán los subtítulos (modo acelerado) y luego se recodificará a ${exportFormat.toUpperCase()}${isStaticHost ? ' (motor local en navegador).' : '.'}`
                                 : `Convertir a ${exportFormat.toUpperCase()} requiere recodificar fotograma por fotograma según la duración y resolución del video${isStaticHost ? ' (procesamiento local en navegador; la primera vez descarga el motor ~31 MB).' : '.'}`}
                           </p>
                         </div>
