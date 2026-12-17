@@ -1,17 +1,20 @@
-import React from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   AlignCenter,
   AlignLeft,
   AlignRight,
   Italic,
+  RotateCw,
 } from 'lucide-react';
 import type {
   SubtitleAlign,
   SubtitleAnimation,
+  SubtitleCue,
   SubtitlePositionPreset,
   SubtitleStyle,
 } from '../types/studio';
 import {
+  drawSubtitleOnCanvas,
   SUBTITLE_FONT_OPTIONS,
   SUBTITLE_STYLE_PRESETS,
 } from '../utils/subtitleRenderer';
@@ -33,14 +36,115 @@ const ANIMATION_OPTIONS: { id: SubtitleAnimation; label: string }[] = [
 
 const TEXT_COLOR_SWATCHES = ['#FFFFFF', '#FACC15', '#38BDF8', '#34D399', '#F472B6', '#F87171'];
 
+const PREVIEW_LOOP_MS = 2800;
+
 export const SubtitleStyleControls: React.FC<SubtitleStyleControlsProps> = ({
   style,
   onChangeStyle,
 }) => {
+  const previewCanvasRef = useRef<HTMLCanvasElement | null>(null);
+  const [sampleText, setSampleText] = useState(
+    'Así se verán tus subtítulos con efectos y animación'
+  );
+  const cycleStartRef = useRef<number>(performance.now());
+
+  useEffect(() => {
+    cycleStartRef.current = performance.now();
+  }, [style.animation, sampleText]);
+
+  useEffect(() => {
+    let rafId = 0;
+    const render = () => {
+      const canvas = previewCanvasRef.current;
+      if (canvas) {
+        const w = 640;
+        const h = 360;
+        if (canvas.width !== w) canvas.width = w;
+        if (canvas.height !== h) canvas.height = h;
+
+        const ctx = canvas.getContext('2d');
+        if (ctx) {
+          ctx.clearRect(0, 0, w, h);
+
+          // Subtle studio grid background so transparency is visually clear
+          ctx.fillStyle = '#0B0F17';
+          ctx.fillRect(0, 0, w, h);
+          ctx.strokeStyle = 'rgba(255,255,255,0.04)';
+          ctx.lineWidth = 1;
+          for (let x = 0; x <= w; x += 32) {
+            ctx.beginPath();
+            ctx.moveTo(x, 0);
+            ctx.lineTo(x, h);
+            ctx.stroke();
+          }
+          for (let y = 0; y <= h; y += 32) {
+            ctx.beginPath();
+            ctx.moveTo(0, y);
+            ctx.lineTo(w, y);
+            ctx.stroke();
+          }
+
+          if (!style.enabled) {
+            ctx.fillStyle = 'rgba(148,163,184,0.65)';
+            ctx.font = '500 18px "DM Sans", sans-serif';
+            ctx.textAlign = 'center';
+            ctx.textBaseline = 'middle';
+            ctx.fillText('Subtítulos desactivados', w / 2, h / 2);
+          } else {
+            const elapsed = (performance.now() - cycleStartRef.current) % PREVIEW_LOOP_MS;
+            const demoCue: SubtitleCue = {
+              id: 'preview-cue',
+              startMs: 0,
+              endMs: PREVIEW_LOOP_MS,
+              text: sampleText.trim() || 'Vista previa de subtítulo',
+            };
+            drawSubtitleOnCanvas(ctx, w, h, [demoCue], elapsed, style);
+          }
+        }
+      }
+      rafId = window.requestAnimationFrame(render);
+    };
+    rafId = window.requestAnimationFrame(render);
+    return () => window.cancelAnimationFrame(rafId);
+  }, [style, sampleText]);
+
   return (
     <div className="space-y-5">
-      {/* Presets */}
+      {/* Live Animated Preview */}
       <section className="space-y-2">
+        <div className="flex items-center justify-between">
+          <span className="text-xs font-semibold text-slate-200">
+            Vista previa en vivo
+          </span>
+          <button
+            type="button"
+            onClick={() => {
+              cycleStartRef.current = performance.now();
+            }}
+            title="Repetir animación"
+            className="inline-flex items-center gap-1 px-2 py-0.5 text-[11px] font-medium text-slate-300 hover:text-white bg-white/[0.06] hover:bg-white/[0.12] rounded transition-colors"
+          >
+            <RotateCw className="w-3 h-3" />
+            <span>Repetir</span>
+          </button>
+        </div>
+
+        <div className="rounded-lg overflow-hidden border border-white/[0.1] bg-[#0B0F17] aspect-video">
+          <canvas ref={previewCanvasRef} className="block w-full h-full object-contain" />
+        </div>
+
+        <input
+          type="text"
+          aria-label="Texto de prueba para vista previa"
+          value={sampleText}
+          onChange={(e) => setSampleText(e.target.value)}
+          placeholder="Escribe un texto de prueba..."
+          className="w-full px-2.5 py-1.5 text-[11px] text-slate-200 bg-[#0B0D11] border border-white/[0.08] rounded-md focus:outline-none focus:border-blue-500"
+        />
+      </section>
+
+      {/* Presets */}
+      <section className="pt-4 border-t border-white/[0.08] space-y-2">
         <span className="text-xs font-semibold text-slate-200 block">
           Estilos rápidos
         </span>
@@ -192,6 +296,47 @@ export const SubtitleStyleControls: React.FC<SubtitleStyleControlsProps> = ({
               }
               className="studio-range w-full"
             />
+          </div>
+        </div>
+
+        {/* Max visible lines (rows) */}
+        <div className="space-y-1.5 pt-1">
+          <div className="flex items-center justify-between text-[11px]">
+            <span className="text-slate-300">Máximo de filas visibles</span>
+            <span className="font-mono tabular-nums text-slate-400">
+              {style.maxLines === 0
+                ? 'Sin límite'
+                : `${style.maxLines} ${style.maxLines === 1 ? 'fila' : 'filas'}`}
+            </span>
+          </div>
+          <div className="grid grid-cols-5 gap-1 p-1 bg-[#0B0D11] rounded-lg">
+            {[
+              { value: 1, label: '1' },
+              { value: 2, label: '2' },
+              { value: 3, label: '3' },
+              { value: 4, label: '4' },
+              { value: 0, label: '∞' },
+            ].map((opt) => (
+              <button
+                key={opt.value}
+                type="button"
+                title={
+                  opt.value === 0
+                    ? 'Sin límite de filas'
+                    : `Máximo ${opt.value} ${opt.value === 1 ? 'fila' : 'filas'}`
+                }
+                onClick={() =>
+                  onChangeStyle((prev) => ({ ...prev, maxLines: opt.value }))
+                }
+                className={`py-1 text-xs font-mono rounded-md transition-colors ${
+                  style.maxLines === opt.value
+                    ? 'bg-[#1D222D] text-white'
+                    : 'text-slate-400 hover:text-slate-200'
+                }`}
+              >
+                {opt.label}
+              </button>
+            ))}
           </div>
         </div>
       </section>
@@ -619,54 +764,86 @@ export const SubtitleStyleControls: React.FC<SubtitleStyleControlsProps> = ({
           )}
         </div>
 
-        {/* Highlight Box */}
+        {/* Subtitle Background (Transparent 100% by default) */}
         <div className="p-2.5 rounded-lg bg-[#0B0D11] border border-white/[0.08] space-y-2">
           <div className="flex items-center justify-between">
-            <span className="text-xs text-slate-200">Caja de resaltado</span>
+            <div>
+              <span className="text-xs text-slate-200 block">Fondo del subtítulo</span>
+              <span className="text-[10px] text-slate-400">
+                {!style.highlightBoxEnabled || style.highlightBoxOpacity <= 0.01
+                  ? 'Transparente al 100% (sin fondo)'
+                  : `Opacidad ${Math.round(style.highlightBoxOpacity * 100)}%`}
+              </span>
+            </div>
             <button
               type="button"
               onClick={() =>
-                onChangeStyle((prev) => ({
-                  ...prev,
-                  highlightBoxEnabled: !prev.highlightBoxEnabled,
-                }))
+                onChangeStyle((prev) => {
+                  const willEnable = !(prev.highlightBoxEnabled && prev.highlightBoxOpacity > 0.01);
+                  return {
+                    ...prev,
+                    highlightBoxEnabled: willEnable,
+                    highlightBoxOpacity: willEnable
+                      ? prev.highlightBoxOpacity > 0.05
+                        ? prev.highlightBoxOpacity
+                        : 0.72
+                      : 0,
+                  };
+                })
               }
               className={`px-2 py-0.5 text-[11px] font-medium rounded ${
-                style.highlightBoxEnabled
+                style.highlightBoxEnabled && style.highlightBoxOpacity > 0.01
                   ? 'bg-blue-600/25 text-blue-300'
                   : 'bg-white/[0.06] text-slate-400'
               }`}
             >
-              {style.highlightBoxEnabled ? 'Activa' : 'Off'}
+              {style.highlightBoxEnabled && style.highlightBoxOpacity > 0.01
+                ? 'Activo'
+                : 'Sin fondo'}
             </button>
           </div>
-          {style.highlightBoxEnabled && (
-            <div className="space-y-2">
-              <div className="flex items-center gap-2.5">
-                <span className="text-[11px] text-slate-400 w-14">Opacidad</span>
-                <input
-                  type="range"
-                  min={0.15}
-                  max={1}
-                  step={0.05}
-                  value={style.highlightBoxOpacity}
-                  onChange={(e) =>
-                    onChangeStyle((prev) => ({
-                      ...prev,
-                      highlightBoxOpacity: Number(e.target.value),
-                    }))
-                  }
-                  className="studio-range flex-1"
-                />
-                <input
-                  type="color"
-                  value={style.highlightBoxColor}
-                  onChange={(e) =>
-                    onChangeStyle((prev) => ({ ...prev, highlightBoxColor: e.target.value }))
-                  }
-                  className="w-6 h-6 rounded bg-transparent cursor-pointer"
-                />
-              </div>
+
+          <div className="space-y-2 pt-1">
+            <div className="flex items-center gap-2.5">
+              <span className="text-[11px] text-slate-400 w-14">Opacidad</span>
+              <input
+                type="range"
+                min={0}
+                max={1}
+                step={0.05}
+                value={style.highlightBoxEnabled ? style.highlightBoxOpacity : 0}
+                onChange={(e) => {
+                  const val = Number(e.target.value);
+                  onChangeStyle((prev) => ({
+                    ...prev,
+                    highlightBoxEnabled: val > 0.01,
+                    highlightBoxOpacity: val,
+                  }));
+                }}
+                className="studio-range flex-1"
+              />
+              <span className="text-[11px] font-mono tabular-nums text-slate-400 w-9 text-right">
+                {Math.round((style.highlightBoxEnabled ? style.highlightBoxOpacity : 0) * 100)}%
+              </span>
+              <input
+                type="color"
+                aria-label="Color de fondo del subtítulo"
+                value={style.highlightBoxColor}
+                onChange={(e) =>
+                  onChangeStyle((prev) => ({
+                    ...prev,
+                    highlightBoxColor: e.target.value,
+                    highlightBoxEnabled:
+                      prev.highlightBoxOpacity > 0.01 ? prev.highlightBoxEnabled : true,
+                    highlightBoxOpacity:
+                      prev.highlightBoxOpacity > 0.01 ? prev.highlightBoxOpacity : 0.72,
+                  }))
+                }
+                className="w-6 h-6 rounded bg-transparent cursor-pointer"
+              />
+            </div>
+
+            {style.highlightBoxEnabled && style.highlightBoxOpacity > 0.01 && (
               <div className="grid grid-cols-2 gap-2">
                 <div className="flex items-center gap-1.5 text-[11px] text-slate-400">
                   <span>Relleno</span>
@@ -703,8 +880,8 @@ export const SubtitleStyleControls: React.FC<SubtitleStyleControlsProps> = ({
                   />
                 </div>
               </div>
-            </div>
-          )}
+            )}
+          </div>
         </div>
       </section>
 

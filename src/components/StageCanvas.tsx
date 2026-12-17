@@ -160,6 +160,8 @@ export const StageCanvas: React.FC<StageCanvasProps> = ({
       textOverride = 'Así se verán tus subtítulos en el video';
     }
 
+    const isRollingLive = Boolean(isActivelyRecording && interimSubtitleText.trim());
+
     const { box } = drawSubtitleOnCanvas(
       ctx,
       stageW,
@@ -167,7 +169,8 @@ export const StageCanvas: React.FC<StageCanvasProps> = ({
       isActivelyRecording ? liveCues : [],
       elapsedMs,
       subtitleStyle,
-      textOverride
+      textOverride,
+      isRollingLive
     );
 
     setSubtitleBox(box ?? null);

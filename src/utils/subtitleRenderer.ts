@@ -18,6 +18,7 @@ export const DEFAULT_SUBTITLE_STYLE: SubtitleStyle = {
   x: 0.5,
   y: 0.87,
   maxWidthPct: 0.82,
+  maxLines: 2,
   align: 'center',
   fontFamily: '"Outfit", sans-serif',
   fontSize: 48,
@@ -45,9 +46,9 @@ export const DEFAULT_SUBTITLE_STYLE: SubtitleStyle = {
   glowEnabled: false,
   glowColor: '#3B82F6',
   glowBlur: 18,
-  highlightBoxEnabled: true,
+  highlightBoxEnabled: false,
   highlightBoxColor: '#090D16',
-  highlightBoxOpacity: 0.72,
+  highlightBoxOpacity: 0,
   highlightBoxPadding: 14,
   highlightBoxRadius: 12,
   activeWordColor: '#FACC15',
@@ -81,10 +82,8 @@ export const SUBTITLE_STYLE_PRESETS: SubtitlePreset[] = [
       shadowOffsetY: 3,
       effect3DEnabled: false,
       glowEnabled: false,
-      highlightBoxEnabled: true,
-      highlightBoxColor: '#000000',
-      highlightBoxOpacity: 0.65,
-      highlightBoxRadius: 8,
+      highlightBoxEnabled: false,
+      highlightBoxOpacity: 0,
       animation: 'fade',
     },
   },
@@ -159,10 +158,8 @@ export const SUBTITLE_STYLE_PRESETS: SubtitlePreset[] = [
       shadowBlur: 10,
       effect3DEnabled: false,
       glowEnabled: false,
-      highlightBoxEnabled: true,
-      highlightBoxColor: '#090D16',
-      highlightBoxOpacity: 0.78,
-      highlightBoxRadius: 14,
+      highlightBoxEnabled: false,
+      highlightBoxOpacity: 0,
       animation: 'karaoke',
     },
   },
@@ -208,10 +205,8 @@ export const SUBTITLE_STYLE_PRESETS: SubtitlePreset[] = [
       shadowOffsetY: 3,
       effect3DEnabled: false,
       glowEnabled: false,
-      highlightBoxEnabled: true,
-      highlightBoxColor: '#111827',
-      highlightBoxOpacity: 0.75,
-      highlightBoxRadius: 10,
+      highlightBoxEnabled: false,
+      highlightBoxOpacity: 0,
       animation: 'typewriter',
     },
   },
@@ -327,7 +322,8 @@ export function drawSubtitleOnCanvas(
   cues: SubtitleCue[],
   currentMs: number,
   style: SubtitleStyle,
-  previewTextOverride?: string | null
+  previewTextOverride?: string | null,
+  isRollingLive = false
 ): { box?: { x: number; y: number; width: number; height: number } } {
   if (!style.enabled) return {};
 
@@ -373,18 +369,36 @@ export function drawSubtitleOnCanvas(
   }
 
   const maxLineWidth = Math.max(120, canvasWidth * style.maxWidthPct);
-  const lines = wrapTokens(ctx, textToDraw, maxLineWidth);
-  if (lines.length === 0) {
+  const allLines = wrapTokens(ctx, textToDraw, maxLineWidth);
+  if (allLines.length === 0) {
     ctx.restore();
     return {};
+  }
+
+  // Enforce configurable maxLines (default 2):
+  // - During live rolling speech dictation: show the most recent `maxLines` rows
+  // - During playback/export of a cue: paginate evenly across cue duration so no words are lost
+  const maxLinesLimit = style.maxLines > 0 ? Math.max(1, Math.round(style.maxLines)) : Infinity;
+  let lines = allLines;
+  if (allLines.length > maxLinesLimit) {
+    if (isRollingLive) {
+      lines = allLines.slice(-maxLinesLimit);
+    } else {
+      const totalPages = Math.ceil(allLines.length / maxLinesLimit);
+      const pageIdx = activeCue
+        ? Math.min(totalPages - 1, Math.floor((cueElapsedMs / cueDurationMs) * totalPages))
+        : 0;
+      lines = allLines.slice(pageIdx * maxLinesLimit, (pageIdx + 1) * maxLinesLimit);
+    }
   }
 
   const lineAdvance = fontSize * style.lineHeight;
   const blockTextHeight = lines.length * lineAdvance;
   const maxBlockWidth = Math.max(...lines.map((l) => l.width));
 
-  const padX = style.highlightBoxEnabled ? style.highlightBoxPadding * scale * 1.4 : 0;
-  const padY = style.highlightBoxEnabled ? style.highlightBoxPadding * scale * 0.85 : 0;
+  const hasBackground = style.highlightBoxEnabled && style.highlightBoxOpacity > 0.01;
+  const padX = hasBackground ? style.highlightBoxPadding * scale * 1.4 : 0;
+  const padY = hasBackground ? style.highlightBoxPadding * scale * 0.85 : 0;
   const boxW = maxBlockWidth + padX * 2;
   const boxH = blockTextHeight + padY * 2;
 
@@ -450,8 +464,8 @@ export function drawSubtitleOnCanvas(
   const boxLeft = -boxW / 2;
   const boxTop = -boxH / 2;
 
-  // 1. Highlight box background
-  if (style.highlightBoxEnabled) {
+  // 1. Optional subtitle background box (transparent by default)
+  if (hasBackground) {
     ctx.save();
     ctx.fillStyle = hexToRgba(style.highlightBoxColor, style.highlightBoxOpacity);
     roundRectPath(
@@ -466,8 +480,8 @@ export function drawSubtitleOnCanvas(
     ctx.restore();
   }
 
-  // Compute karaoke active word index
-  const allWordsCount = lines.reduce((acc, l) => acc + l.tokens.length, 0);
+  // Compute karaoke active word index across full cue tokens
+  const allWordsCount = allLines.reduce((acc, l) => acc + l.tokens.length, 0);
   const karaokeProgress =
     style.animation === 'karaoke'
       ? Math.min(0.999, cueElapsedMs / Math.max(300, cueDurationMs))

@@ -125,6 +125,7 @@ export class LiveSpeechDictator {
   private onCuesCommitted: (cues: SubtitleCue[]) => void;
   private onError: (message: string) => void;
   private currentSegmentStartMs: number | null = null;
+  private lastInterimText = '';
   private restartTimer: number | null = null;
 
   constructor(opts: {
@@ -141,6 +142,26 @@ export class LiveSpeechDictator {
     this.onError = opts.onError;
   }
 
+  private flushPendingInterim(): void {
+    const pending = this.lastInterimText.trim();
+    if (!pending) {
+      this.currentSegmentStartMs = null;
+      return;
+    }
+    const nowElapsed = this.getElapsedMs();
+    const startMs =
+      this.currentSegmentStartMs !== null
+        ? Math.max(0, Math.min(this.currentSegmentStartMs, nowElapsed - 400))
+        : Math.max(0, nowElapsed - Math.max(1000, pending.split(/\s+/).length * 360));
+    const cues = splitTextIntoCues(pending, startMs, nowElapsed);
+    if (cues.length > 0) {
+      this.onCuesCommitted(cues);
+    }
+    this.lastInterimText = '';
+    this.currentSegmentStartMs = null;
+    this.onInterim('');
+  }
+
   public start(): boolean {
     const Ctor = getSpeechRecognitionCtor();
     if (!Ctor) {
@@ -153,6 +174,7 @@ export class LiveSpeechDictator {
     this.active = true;
     this.paused = false;
     this.currentSegmentStartMs = null;
+    this.lastInterimText = '';
     this.spawnRecognition(Ctor);
     return true;
   }
@@ -187,6 +209,7 @@ export class LiveSpeechDictator {
               this.onCuesCommitted(newCues);
             }
             this.currentSegmentStartMs = null;
+            this.lastInterimText = '';
           } else {
             if (this.currentSegmentStartMs === null) {
               this.currentSegmentStartMs = Math.max(0, nowElapsed - 150);
@@ -195,6 +218,7 @@ export class LiveSpeechDictator {
           }
         }
 
+        this.lastInterimText = interimCombined;
         this.onInterim(interimCombined);
       };
 
@@ -208,6 +232,7 @@ export class LiveSpeechDictator {
       rec.onend = () => {
         this.recognition = null;
         if (this.active && !this.paused) {
+          this.flushPendingInterim();
           this.restartTimer = window.setTimeout(() => {
             const NextCtor = getSpeechRecognitionCtor();
             if (NextCtor && this.active && !this.paused) {
@@ -226,8 +251,7 @@ export class LiveSpeechDictator {
 
   public pause(): void {
     this.paused = true;
-    this.onInterim('');
-    this.currentSegmentStartMs = null;
+    this.flushPendingInterim();
     if (this.restartTimer) {
       window.clearTimeout(this.restartTimer);
       this.restartTimer = null;
@@ -251,8 +275,7 @@ export class LiveSpeechDictator {
   public stop(): void {
     this.active = false;
     this.paused = false;
-    this.onInterim('');
-    this.currentSegmentStartMs = null;
+    this.flushPendingInterim();
     if (this.restartTimer) {
       window.clearTimeout(this.restartTimer);
       this.restartTimer = null;

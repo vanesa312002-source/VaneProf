@@ -70,6 +70,7 @@ export interface SubtitleStyle {
   x: number; // normalized [0.05..0.95]
   y: number; // normalized [0.05..0.95]
   maxWidthPct: number; // [0.3..0.95]
+  maxLines: number; // max visible rows (default 2, 0 = unlimited)
   align: SubtitleAlign;
   fontFamily: string;
   fontSize: number; // px at 1080p height reference
